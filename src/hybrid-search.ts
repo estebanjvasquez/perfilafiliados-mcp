@@ -158,6 +158,8 @@ export const MATCH_TYPE_BY_LIST: Record<EvidenceList, string> = {
 export type Evidence = {
 	empresa_id: number;
 	label: string;
+	// Umbral mínimo (2026-12-07): distancia coseno del embedding, solo en las listas «similar a».
+	distance?: number;
 	// Fase 24 (corrección de causa raíz H): descriptor de CALIDAD del mapping término↔CPV que originó
 	// esta evidencia (exact/strong_lexical/lexical/contextual/explicit_synonym - ver
 	// taxonomy_term_cpv_relations.relation_type), solo presente para evidencia de `canonical_cpv`/
@@ -594,8 +596,8 @@ async function fullTextList(sql: ReturnType<typeof getSql>, phrase: string): Pro
 
 /** Patrón compartido por las 3 listas vectoriales: mejor score POR EMPRESA primero (subconsulta), recién ahí orden+limit globales - un `LIMIT` aplicado antes de reordenar por score devuelve filas casi arbitrarias (bug real encontrado calibrando esta fase). */
 async function vectorServiceList(sql: ReturnType<typeof getSql>, vector: string, phrase: string): Promise<Evidence[]> {
-	const rows = await sql<{ empresa_id: number; name: string }[]>`
-		select empresa_id, name from (
+	const rows = await sql<{ empresa_id: number; name: string; score: number }[]>`
+		select empresa_id, score, name from (
 			select distinct on (ess.empresa_id) ess.empresa_id, sv.name, (se.embedding <=> ${vector}::vector) as score
 			from service_embeddings se
 			join services sv on sv.id = se.service_id
@@ -606,12 +608,12 @@ async function vectorServiceList(sql: ReturnType<typeof getSql>, vector: string,
 		order by score asc
 		limit ${SERVICE_VECTOR_LIMIT}
 	`;
-	return rows.map((r) => ({ empresa_id: r.empresa_id, label: `similar a "${phrase}" (servicio: ${r.name})` }));
+	return rows.map((r) => ({ empresa_id: r.empresa_id, label: `similar a "${phrase}" (servicio: ${r.name})`, distance: Number(r.score) }));
 }
 
 async function vectorTaxonomyList(sql: ReturnType<typeof getSql>, vector: string, phrase: string): Promise<Evidence[]> {
-	const rows = await sql<{ empresa_id: number; name: string }[]>`
-		select empresa_id, name from (
+	const rows = await sql<{ empresa_id: number; name: string; score: number }[]>`
+		select empresa_id, score, name from (
 			select distinct on (etc.empresa_id) etc.empresa_id, coalesce(tt.name, tc.code) as name, (tce.embedding <=> ${vector}::vector) as score
 			from taxonomy_category_embeddings tce
 			join taxonomy_categories tc on tc.id = tce.category_id
@@ -623,12 +625,12 @@ async function vectorTaxonomyList(sql: ReturnType<typeof getSql>, vector: string
 		order by score asc
 		limit ${TAXONOMY_VECTOR_LIMIT}
 	`;
-	return rows.map((r) => ({ empresa_id: r.empresa_id, label: `similar a "${phrase}" (categoría CPV: ${r.name})` }));
+	return rows.map((r) => ({ empresa_id: r.empresa_id, label: `similar a "${phrase}" (categoría CPV: ${r.name})`, distance: Number(r.score) }));
 }
 
 async function vectorExperienciaList(sql: ReturnType<typeof getSql>, vector: string, phrase: string): Promise<Evidence[]> {
-	const rows = await sql<{ empresa_id: number; descripcion: string; id: number }[]>`
-		select empresa_id, descripcion, id from (
+	const rows = await sql<{ empresa_id: number; descripcion: string; id: number; score: number }[]>`
+		select empresa_id, score, descripcion, id from (
 			select distinct on (ee.empresa_id) ee.empresa_id, ee.descripcion, ee.id, (eee.embedding <=> ${vector}::vector) as score
 			from empresa_experiencia_embeddings eee
 			join empresa_experiencias ee on ee.id = eee.experiencia_id
@@ -641,6 +643,7 @@ async function vectorExperienciaList(sql: ReturnType<typeof getSql>, vector: str
 	return rows.map((r) => ({
 		empresa_id: r.empresa_id,
 		label: `similar a "${phrase}" (experiencia: ${truncate(r.descripcion)})`,
+		distance: Number(r.score),
 		experienciaId: Number(r.id),
 		fragmento: snippet(r.descripcion, null),
 	}));
@@ -790,16 +793,21 @@ export async function computePhraseEvidence(
 	// fase ya había probado necesarias. Mismo fix de fondo: tipeo de nombre es el ÚLTIMO recurso,
 	// solo se considera si NINGÚN otro nivel encontró ya una coincidencia de concepto real - evidencia
 	// objetiva calculada acá mismo, no depende de ningún clasificador externo.
+	// Umbral mínimo (2026-12-07): sin NINGUNA coincidencia fuerte (catálogo, texto, literal o canónica), la frase
+	// solo tiene parecido de significado, y ahí los umbrales de siempre dejan pasar ruido («costura de telas» →
+	// pinturas, tornillería). Solo en ese caso se exige una distancia mucho menor (`SOLO_SEMANTIC_MAX_DISTANCE`).
+	const strongCount =
+		structured.length + lexExp.length + lexTax.length + fulltext.length + canonicalDirect.length + canonicalRelated.length;
+	// Excepción: si una palabra importante de la frase, sola, sí coincide en texto con el directorio («transporte de
+	// gandolas» → «gandolas»), la frase es del sector y se mantienen los umbrales de siempre. Solo corre en el caso
+	// raro sin coincidencias fuertes (una consulta de texto por palabra, como máximo 4).
+	const wordAnchored =
+		strongCount === 0 && (await timed(timingsMs, 'word_anchor', anyWordMatchesDirectory(sql, phrase)));
+	const semanticOnly = applySemanticOnlyGate(wordAnchored ? 1 : strongCount, { service, taxonomy, experiencia });
+	const [serviceKept, taxonomyKept, experienciaKept] = [semanticOnly.lists.service, semanticOnly.lists.taxonomy, semanticOnly.lists.experiencia];
+
 	const hasConceptMatch =
-		structured.length > 0 ||
-		lexExp.length > 0 ||
-		lexTax.length > 0 ||
-		fulltext.length > 0 ||
-		service.length > 0 ||
-		taxonomy.length > 0 ||
-		experiencia.length > 0 ||
-		canonicalDirect.length > 0 ||
-		canonicalRelated.length > 0;
+		strongCount > 0 || serviceKept.length > 0 || taxonomyKept.length > 0 || experienciaKept.length > 0;
 	const nameTypo = hasConceptMatch ? [] : await timed(timingsMs, 'name_typo', nameTypoList(sql, phrase));
 
 	const namedLists: Record<EvidenceList, Evidence[]> = {
@@ -808,9 +816,9 @@ export async function computePhraseEvidence(
 		lexical_experiencia: lexExp,
 		lexical_taxonomy: lexTax,
 		fulltext,
-		service,
-		taxonomy,
-		experiencia,
+		service: serviceKept,
+		taxonomy: taxonomyKept,
+		experiencia: experienciaKept,
 		canonical_cpv: canonicalDirect,
 		canonical_related: canonicalRelated,
 		sector_focus: sectorFocusList(await legacyRows, phrase),
@@ -870,6 +878,66 @@ export async function computePhraseEvidence(
 	const { result, perEmpresaContributions } = fuseNamedLists(namedLists, genericRelationPenalty);
 
 	return { namedLists, canonicalCtx, result, perEmpresaContributions, timingsMs, textOnlyGate, singleSimilarGate };
+}
+
+/**
+ * Umbral mínimo (2026-12-07), calibrado con 70 preguntas reales del CIRA de producción y 25 ajenas al sector
+ * (zapatos, floristería, celulares, viajes…) contra el Worker con la base real:
+ *  - las 25 ajenas no tienen ninguna coincidencia fuerte; su menor distancia fue servicio ≥ 0.518, categoría
+ *    ≥ 0.385 y experiencia ≥ 0.467;
+ *  - las del sector sin coincidencia fuerte que se conservan: «refinery» (categoría 0.25), «manejo de aguas
+ *    residuales» (0.29), «tratamiento de aguas… en el lago» (experiencia 0.37), «arbolitos para pozos» (0.44),
+ *    «mechas de perforación» (0.43), «fluidos de perforación» (servicio 0.37).
+ *  - se pierden («transporte de gandolas» categoría 0.47, «grafox» 0.49, «balacines» 0.50): no se pueden separar
+ *    del ruido por distancia; «gandolas» y «balancines» solos sí tienen coincidencias fuertes.
+ * Con alguna coincidencia fuerte en la frase no cambia nada (las compuertas de siempre siguen aplicando).
+ */
+export const SOLO_SEMANTIC_MAX_DISTANCE = { service: 0.5, taxonomy: 0.38, experiencia: 0.45 } as const;
+
+/** Palabras demasiado genéricas para anclar una frase al sector por sí solas. */
+const ANCHOR_STOPWORDS = new Set([
+	'empresa', 'empresas', 'venta', 'ventas', 'servicio', 'servicios', 'alquiler', 'fabricantes', 'fabricacion', 'fabricación',
+	'mantenimiento', 'reparacion', 'reparación', 'necesito', 'busco', 'quiero', 'tienda', 'clases', 'escuela', 'agencia',
+	'venezuela', 'caracas', 'maracaibo', 'proveedores', 'proveedor', 'consultorio', 'hogar', 'usados', 'personal',
+]);
+
+async function anyWordMatchesDirectory(sql: ReturnType<typeof getSql>, phrase: string): Promise<boolean> {
+	const words = Array.from(
+		new Set(
+			phrase
+				.toLowerCase()
+				.split(/[^\p{L}\p{N}]+/u)
+				.filter((w) => w.length >= 5 && !ANCHOR_STOPWORDS.has(w))
+		)
+	);
+	if (words.length < 2) return false; // una sola palabra ya se buscó tal cual
+	for (const word of words.slice(0, 4)) {
+		if ((await fullTextList(sql, word)).length > 0) return true;
+	}
+	return false;
+}
+
+export type SemanticOnlyGate = {
+	applied: boolean;
+	removed: number;
+	lists: { service: Evidence[]; taxonomy: Evidence[]; experiencia: Evidence[] };
+};
+
+export function applySemanticOnlyGate(
+	strongCount: number,
+	lists: { service: Evidence[]; taxonomy: Evidence[]; experiencia: Evidence[] }
+): SemanticOnlyGate {
+	if (strongCount > 0) return { applied: false, removed: 0, lists };
+	const keep = (rows: Evidence[], max: number) => rows.filter((r) => typeof r.distance === 'number' && r.distance < max);
+	const kept = {
+		service: keep(lists.service, SOLO_SEMANTIC_MAX_DISTANCE.service),
+		taxonomy: keep(lists.taxonomy, SOLO_SEMANTIC_MAX_DISTANCE.taxonomy),
+		experiencia: keep(lists.experiencia, SOLO_SEMANTIC_MAX_DISTANCE.experiencia),
+	};
+	const before = lists.service.length + lists.taxonomy.length + lists.experiencia.length;
+	const after = kept.service.length + kept.taxonomy.length + kept.experiencia.length;
+
+	return { applied: true, removed: before - after, lists: kept };
 }
 
 /** Fusión RRF ponderada de las listas de UNA frase (el bucle de siempre, extraído para poder fusionar los dos grupos de TASK-0029). */

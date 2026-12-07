@@ -102,8 +102,21 @@ function buildReportShape(input: {
 
 	const diagnosticFlags = buildDebugDiagnosticFlags({ phraseDetails, crawlerSystemWideTotal });
 
+	// Umbral mínimo (2026-12-07): por frase, cuántas empresas trajo cada lista y la menor distancia de las listas
+	// «similar a». Sirve para calibrar el umbral y la detección de preguntas fuera del sector.
+	const phraseSignals = phraseDetails.map(({ phrase, detail }) => ({
+		phrase,
+		lists: Object.fromEntries(
+			(Object.entries(detail.namedLists) as [EvidenceList, Evidence[]][]).map(([list, rows]) => {
+				const distances = rows.map((r) => r.distance).filter((d): d is number => typeof d === 'number');
+				return [list, { count: rows.length, min_distance: distances.length ? Math.round(Math.min(...distances) * 10000) / 10000 : null }];
+			})
+		),
+	}));
+
 	return {
 		debug_id: debugId,
+		phrase_signals: phraseSignals,
 		timestamp: new Date().toISOString(),
 		versions: VERSIONS,
 		original_query: {
