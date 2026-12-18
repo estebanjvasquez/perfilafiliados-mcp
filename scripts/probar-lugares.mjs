@@ -60,6 +60,10 @@ prueba('La Victoria de Aragua no es el campo', !lt('derramado en ee/ss de la vic
 prueba('Las Mercedes de Caracas no es el campo', !lt('estacion de servicio texaco las mercedes (caracas)').includes('VE-035'));
 prueba('campo San José no es Jose', !lt('localizaciones del campo san jose, bloque dzo').includes('VE-062'));
 prueba('complejo Jose sí', lt('planta metor, s.a. complejo jose, venezuela').includes('VE-062'));
+prueba('Paquete Sur-Centro no es campo Centro', !lt('vias de acceso en campo boscan paquete sur-centro 2').includes('VE-021'), lt('vias de acceso en campo boscan paquete sur-centro 2'));
+prueba('Centro de Refinación Paraguaná no es campo Centro', !lt('proyecto parc. centro de refinacion paraguana').includes('VE-021'));
+prueba('sector Urdaneta de Maracaibo no es Urdaneta', !lt('reasfaltado del sector urdaneta, parroquia cecilia acosta').some((i) => i === 'grupo:urdaneta'));
+prueba('campo Urdaneta sí (sin precisar)', lt('pozos del campo urdaneta').includes('grupo:urdaneta'), lt('pozos del campo urdaneta'));
 prueba('Cardón IV no es la refinería', !lt('facilidades de cardon iv').includes('VE-055'));
 prueba('Cardón IV es su propio registro (decisión 5)', lt('facilidades de cardon iv').includes('CPV-001'), lt('facilidades de cardon iv'));
 prueba('Cardón IV está en Occidente', regionDe('CPV-001') === 'Occidente');

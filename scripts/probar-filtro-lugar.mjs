@@ -2,7 +2,7 @@
 // cobertura y comprueba que el prefiltro de SQL (frasesObjetivo) no deja fuera ninguna evidencia.
 // Uso: node scripts/probar-filtro-lugar.mjs [experiencias.json]
 import fs from 'node:fs';
-import { clasificarLugar, evidenciaPorEmpresa, fragmentoDe } from '../src/lugares/filtro-lugar.ts';
+import { clasificarLugar, evidenciaPorEmpresa, fragmentoDe, clienteDe, pruebaOperacion, esConsultaOperadoras } from '../src/lugares/filtro-lugar.ts';
 import { frasesObjetivo, normalizar } from '../src/lugares/lugares.ts';
 
 let fallos = 0, total = 0;
@@ -36,6 +36,23 @@ prueba('Faja en Monagas: solo la que nombra Monagas (C02)', JSON.stringify([...e
 prueba('El Furrial exacto', ev('el furrial').get('12')?.nivel === 'exacto');
 prueba('Tía Juana: la exacta gana y cuenta 2 experiencias', ev('tia juana').get('14')?.nivel === 'exacto' && ev('tia juana').get('14')?.experiencias === 2, ev('tia juana').get('14'));
 prueba('Tía Juana Lago con «Tía Juana» suelta: sin precisar', ev('tia juana lago', [sintetico[4]]).get('14')?.nivel === 'sin_precisar');
+
+// ── Operadoras y contratistas (pedido del propietario, 2026-12-18) ──
+prueba('«operadores» es consulta de operadoras', esConsultaOperadoras('operadores') && esConsultaOperadoras('empresas operadoras') && esConsultaOperadoras('explotan'));
+prueba('«operadores de gruas» no lo es', !esConsultaOperadoras('operadores de gruas') && !esConsultaOperadoras('mantenimiento'));
+prueba('cliente: el primero que aparece', clienteDe('Línea en el Mejorador de Petrocedeño para PDVSA') === 'Petrocedeño');
+prueba('cliente: PDVSA Gas antes que PDVSA', clienteDe('Planta de extracción de PDVSA Gas, Santa Bárbara') === 'PDVSA Gas');
+prueba('cliente: «total» no es Total', clienteDe('un total de 18 pozos') === null);
+prueba('operación del campo sí prueba operación', pruebaOperacion('Operación del campo Junín 5 desde 2010'));
+prueba('socio de empresa mixta sí', pruebaOperacion('Socio de la empresa mixta Petropiar'));
+prueba('construir en un campo no es operarlo', !pruebaOperacion('Construcción de macollas en el campo Junín 5'));
+prueba('gerencia de operaciones de la empresa mixta no es operarla', !pruebaOperacion('Suministro de absorbentes para la gerencia de operaciones de la empresa mixta Petro San Felix'));
+prueba('servicios para la operación del campo no es operarlo', !pruebaOperacion('Servicios de apoyo para la operación del campo Junín'));
+prueba('operación y mantenimiento de planta no es operar un campo', !pruebaOperacion('Operación y mantenimiento de la planta compresora'));
+const evm = evidenciaPorEmpresa([{ id: 9, empresa_id: 50, descripcion: 'Faja Petrolífera del Orinoco: línea en el Mejorador de Petrocedeño' }], clasificarLugar('la faja').objetivos, []).get('50');
+prueba('mención concreta antes que «Faja»', evm?.especifico === true && evm?.mencion === 'Petrocedeño' && evm?.cliente === 'Petrocedeño', evm);
+const evg = evidenciaPorEmpresa([{ id: 8, empresa_id: 51, descripcion: 'Servicios en la Faja' }], clasificarLugar('la faja').objetivos, []).get('51');
+prueba('solo «Faja»: no específica', evg?.especifico === false && evg?.opera === false, evg);
 
 const archivo = process.argv[2];
 if (archivo) {

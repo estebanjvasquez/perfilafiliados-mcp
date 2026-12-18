@@ -108,7 +108,7 @@ const REGLAS: Record<string, Regla> = {
 	'VE-016': { modo: 'nombre' },
 	'VE-017': { modo: 'nombre' },
 	'VE-018': { modo: 'nombre' },
-	'VE-021': { modo: 'contexto', nota: '«Planta Centro» (termoeléctrica) no es el campo Centro' },
+	'VE-021': { modo: 'contexto', excluir: ['sur centro', 'centro de'], nota: '«Planta Centro» (termoeléctrica), «Paquete Sur-Centro» (Boscán) y «Centro de Refinación Paraguaná» no son el campo Centro' },
 	'VE-023': { modo: 'nombre' }, // El Furrial / Furrial
 	'VE-024': { modo: 'nombre' }, // Jusepín
 	'VE-025': { modo: 'nombre' }, // Orocual
@@ -208,12 +208,13 @@ const REGIONES: Record<string, Region> = {
 };
 
 /** Topónimos que el catálogo separa (Tierra / Lago) y que los textos suelen escribir sin precisar (caso C06). */
-const GRUPOS_AMBIGUOS: { base: string; ids: string[] }[] = [
+const GRUPOS_AMBIGUOS: { base: string; ids: string[]; conContexto?: boolean }[] = [
 	{ base: 'tia juana', ids: ['VE-007', 'VE-014'] },
 	{ base: 'lagunillas', ids: ['VE-008', 'VE-015'] },
 	{ base: 'bachaquero', ids: ['VE-016'] },
 	{ base: 'cabimas', ids: ['VE-013'] },
-	{ base: 'urdaneta', ids: ['VE-017', 'VE-018'] },
+	// «Urdaneta» suelto también es un municipio y un sector de Maracaibo: solo con contexto («campo Urdaneta»).
+	{ base: 'urdaneta', ids: ['VE-017', 'VE-018'], conContexto: true },
 ];
 
 const ESTADOS = ['amazonas', 'anzoategui', 'apure', 'aragua', 'barinas', 'bolivar', 'carabobo', 'cojedes', 'delta amacuro', 'distrito capital', 'falcon', 'guarico', 'la guaira', 'lara', 'merida', 'miranda', 'monagas', 'nueva esparta', 'portuguesa', 'sucre', 'tachira', 'trujillo', 'yaracuy', 'zulia'];
@@ -250,7 +251,7 @@ function terminosDeTexto(): { terminos: Termino[]; excluir: string[] } {
 		for (const f of reg.complemento ?? []) terminos.push({ frase: n(f), id, modo: 'nombre', contexto: [], complemento: true });
 		for (const e of reg.excluir ?? []) excluir.add(n(e));
 	}
-	for (const g of GRUPOS_AMBIGUOS) terminos.push({ frase: g.base, id: 'grupo:' + g.base, modo: 'nombre', contexto: [], complemento: false });
+	for (const g of GRUPOS_AMBIGUOS) terminos.push({ frase: g.base, id: 'grupo:' + g.base, modo: g.conContexto ? 'contexto' : 'nombre', contexto: g.conContexto ? [...CTX_CAMPO, 'lago', 'tierra', 'ue', 'up'] : [], complemento: false });
 	// Más largas primero: «tia juana lago» gana sobre «tia juana»; «faja del orinoco» sobre «faja».
 	terminos.sort((a, b) => b.frase.length - a.frase.length);
 	return { terminos, excluir: [...excluir].sort((a, b) => b.length - a.length) };
@@ -320,7 +321,9 @@ export interface ResolucionLugar {
 	version: string;
 }
 
-const NOMBRE_ESTADO: Record<string, string> = Object.fromEntries(ESTADOS.map((e) => [e, e.replace(/\b\w/g, (c) => c.toUpperCase())]));
+/** Nombre oficial con tildes de cada estado (las claves están normalizadas). */
+const CON_TILDE: Record<string, string> = { anzoategui: 'Anzoátegui', bolivar: 'Bolívar', falcon: 'Falcón', guarico: 'Guárico', merida: 'Mérida', tachira: 'Táchira' };
+const NOMBRE_ESTADO: Record<string, string> = Object.fromEntries(ESTADOS.map((e) => [e, CON_TILDE[e] ?? e.replace(/\b\w/g, (c) => c.toUpperCase())]));
 const estadosDeRegion = (clave: string) => [...new Set(REGISTROS.filter((r) => r.region === clave).flatMap((r) => r.estados))];
 const ESTADOS_AREA_FAJA: Record<string, string[]> = { boyaca: ['Guárico'], junin: ['Guárico', 'Anzoátegui'], ayacucho: ['Anzoátegui'], carabobo: ['Anzoátegui', 'Monagas'] };
 
@@ -500,4 +503,9 @@ export function nombreDe(id: string): string {
 	if (id.startsWith('region:')) return REGIONES[id.slice(7)]?.nombre ?? id.slice(7);
 	if (id.startsWith('grupo:')) return id.slice(6).replace(/\b\w/g, (c) => c.toUpperCase()) + ' (sin precisar Tierra o Lago)';
 	return registroPorId.get(id)?.nombre ?? id;
+}
+/** ¿La mención es solo el nombre genérico de la región («la Faja», «Oriente»), sin campo, bloque, área ni empresa? */
+export function esMencionGenerica(m: MencionLugar): boolean {
+	if (!m.id.startsWith('region:') || m.complemento) return false;
+	return (REGIONES[m.id.slice(7)]?.frases ?? []).map(n).includes(m.frase);
 }

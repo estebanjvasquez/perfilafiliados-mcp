@@ -4,8 +4,8 @@ import type { Env } from './index';
 import { getSql } from './db';
 import { computePhraseEvidence, mergePhraseEvidence, rankedIds, countDirectCompanies, debugCanonicalSearch, compareTierThenScore, TIER_NAME } from './hybrid-search';
 import { buildExplanations } from './search-explain';
-import { searchTwoGroups } from './two-groups';
-import { clasificarLugar, planificarLugar, type PlanLugar } from './lugares/filtro-lugar';
+import { searchTwoGroups, EXPERIENCE_GROUP_LIMIT } from './two-groups';
+import { clasificarLugar, planificarLugar, esConsultaOperadoras, type PlanLugar, type EvidenciaEmpresa } from './lugares/filtro-lugar';
 
 /**
  * Fase MCP-3 (ver docs/taxonomia/plan_mcp_cira.md de PerfilAfiliadosCPV): `search_empresas` y
@@ -474,6 +474,71 @@ export function registerEmpresaTools(server: McpServer, env: Env): void {
 							return ev ? { ...r, lugar_evidencia: ev } : r;
 						});
 
+			/**
+			 * TASK-0040: operadoras de un lugar.
+			 *  - Lugar probado por experiencias (región, campo, instalación): operadora verificada = sector Operadores Y una
+			 *    experiencia que describe la operación de un campo o bloque del lugar (o la participación en una empresa
+			 *    mixta). El resto de las empresas con evidencia allí son contratistas: trabajo (fragmento) y cliente.
+			 *  - Estado o ciudad (sede): operadoras del sector con sede allí; si no hay, las del país (respaldo), sin contratistas.
+			 */
+			async function operadorasEn(plan: PlanLugar) {
+				const delSector = sql`exists (
+					select 1 from empresa_sector_service ess
+					join services sv on sv.id = ess.service_id
+					join sectors s on s.id = sv.sectors_id
+					where ess.empresa_id = e.id and unaccent(s.name) ilike ${'%operador%'}
+				)`;
+				const [{ total }] = await sql<{ total: number }[]>`select count(*)::int as total from empresas e where e.status_id = 1 and ${delSector}`;
+				const base = { rol: 'operadoras' as const, operadoras_directorio: total };
+				const fila = (r: EmpresaSearchRow, seccion: 'operadoras' | 'contratistas', ev: EvidenciaEmpresa | undefined) => ({
+					...r,
+					seccion,
+					grupo: seccion === 'operadoras' ? ('capacidad' as const) : ('experiencia' as const),
+					match_type: 'exact' as const,
+					matched_via: seccion === 'operadoras' ? 'sector: OPERADORES' : 'experiencia en el lugar',
+					match_level: 'declarado',
+					capacidad: null,
+					capacidades: [],
+					experiencias_relacionadas: ev ? [{ experiencia_id: ev.experiencia_id, fragmento: ev.fragmento, via: 'literal' as const }] : [],
+					nota_experiencia: ev ? 'La experiencia no acredita por sí sola fabricación o comercialización' : null,
+					...(ev ? { lugar_evidencia: ev } : {}),
+				});
+				const extra = structuredFilters();
+				if (plan.evidencia && plan.ids) {
+					if (plan.ids.length === 0) return { filas: [], meta: { ...base, operadoras_verificadas: 0, contratistas_total: 0, respaldo: false } };
+					const where = [sql`e.status_id = 1`, sql`e.id in ${sql(plan.ids)}`, ...extra].reduce((a, c) => sql`${a} and ${c}`);
+					const [rows, ops] = await Promise.all([
+						sql<EmpresaSearchRow[]>`${empresaSelectAndJoins(sql)} where ${where}`,
+						sql<{ id: number }[]>`select e.id from empresas e where e.status_id = 1 and e.id in ${sql(plan.ids)} and ${delSector}`,
+					]);
+					const esOp = new Set(ops.map((o) => String(o.id)));
+					const ev = plan.evidencia;
+					const RANGO = { exacto: 3, region: 2, sin_precisar: 1 } as const;
+					const orden = (a: EmpresaSearchRow, b: EmpresaSearchRow) => {
+						const x = ev.get(String(a.id))!, y = ev.get(String(b.id))!;
+						return Number(y.especifico) - Number(x.especifico) || RANGO[y.nivel] - RANGO[x.nivel] || y.experiencias - x.experiencias || a.name.localeCompare(b.name);
+					};
+					const verificadas = rows.filter((r) => esOp.has(String(r.id)) && ev.get(String(r.id))!.opera).sort(orden);
+					const contratistas = rows.filter((r) => !verificadas.includes(r)).sort(orden);
+					return {
+						filas: [
+							...verificadas.map((r) => fila(r, 'operadoras', ev.get(String(r.id)))),
+							...contratistas.slice(0, EXPERIENCE_GROUP_LIMIT).map((r) => fila(r, 'contratistas', ev.get(String(r.id)))),
+						],
+						meta: { ...base, operadoras_verificadas: verificadas.length, contratistas_total: contratistas.length, respaldo: false },
+					};
+				}
+				// Estado o ciudad: operadoras del sector con sede allí; si no hay, las de todo el país.
+				const where = [sql`e.status_id = 1`, delSector, ...extra].reduce((a, c) => sql`${a} and ${c}`);
+				const todas = await sql<EmpresaSearchRow[]>`${empresaSelectAndJoins(sql)} where ${where} order by e.name`;
+				const enSede = plan.acepta ? todas.filter(plan.acepta) : todas;
+				const respaldo = enSede.length === 0;
+				return {
+					filas: (respaldo ? todas : enSede).map((r) => fila(r, 'operadoras', undefined)),
+					meta: { ...base, operadoras_verificadas: enSede.length, contratistas_total: null, respaldo },
+				};
+			}
+
 			try {
 				// TASK-0040: el lugar se resuelve sin base de datos; si es ambiguo o pendiente, no se busca.
 				let planP: Promise<PlanLugar> | null = null;
@@ -487,9 +552,18 @@ export function registerEmpresaTools(server: McpServer, env: Env): void {
 					planP.catch(() => {});
 				}
 
+				// TASK-0040 (pedido del propietario, 2026-12-18): «operadores de la Faja» muestra primero las operadoras con
+				// evidencia de operar un campo o bloque del lugar, y aparte los contratistas con trabajos documentados allí.
+				// Si no hay operadoras verificadas, se dice; nunca se completa ese espacio con contratistas.
+				if (query && planP && esConsultaOperadoras(query)) {
+					const plan = await planP;
+					const { filas, meta } = await operadorasEn(plan);
+					return responder(filas, { ...plan, meta: { ...plan.meta, ...meta } }, meta.respaldo);
+				}
+
 				// Sin "query": filtro estructurado puro (sector/ciudad/categoria_codigo) - no hay texto
 				// libre que interpretar, no hace falta el buscador híbrido.
-				if (!query) {
+				sinTexto: if (!query) {
 					const plan = planP ? await planP : null;
 					const conditions = [sql`e.status_id = 1`, ...structuredFilters()];
 					if (plan?.ids) {
@@ -498,7 +572,8 @@ export function registerEmpresaTools(server: McpServer, env: Env): void {
 					}
 					const sede = plan && !plan.ids ? plan.sede : null;
 					if (sede?.estados.length) {
-						conditions.push(sede.estados.map((s) => sql`unaccent(st.state_name) ilike ${'%' + s + '%'}`).reduce((a, c) => sql`${a} or ${c}`));
+						const alguno = sede.estados.map((s) => sql`unaccent(st.state_name) ilike ${'%' + s + '%'}`).reduce((a, c) => sql`${a} or ${c}`);
+						conditions.push(sql`(${alguno})`);
 					} else if (sede?.ciudad) {
 						conditions.push(
 							sql`(unaccent(c.city_name) ilike unaccent(${'%' + sede.ciudad + '%'}) or unaccent(st.state_name) ilike unaccent(${'%' + sede.ciudad + '%'}))`
@@ -511,6 +586,14 @@ export function registerEmpresaTools(server: McpServer, env: Env): void {
 						order by e.name
 						limit ${exactMax}
 					`;
+					// TASK-0040: lugar que el mapa no reconoce y sin empresas con sede allí («Cerro Negro» suelto, que por
+					// decisión del propietario no se lee como el campo): se busca como texto libre, como antes del mapa.
+					if (rows.length === 0 && plan && sede?.ciudad && !sede.estados.length && !sector && !categoria_codigo && !ciudad) {
+						query = sede.ciudad;
+						const meta = { ...plan.meta, como_texto: true };
+						planP = Promise.resolve({ meta, acepta: null, evidencia: null, ids: null });
+						break sinTexto;
+					}
 					const matchedVia = [
 						sector ? `sector: ${sector}` : null,
 						ciudad ? `ciudad o estado: ${ciudad}` : null,
