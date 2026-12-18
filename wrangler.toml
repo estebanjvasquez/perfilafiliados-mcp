@@ -17,3 +17,8 @@ id = "f16a1ab0a9514504b80bd14138699d4c"
 # TASK-0029: version desplegada (id) disponible en env.CF_VERSION_METADATA, para registrarla en cira_search_log.
 [version_metadata]
 binding = "CF_VERSION_METADATA"
+
+# TASK-0034 (2026-12-18, autorizado por el propietario): ejecutar el Worker cerca de la base (Supabase, Oregón).
+# Medido: Worker en frío 2,51 → 0,68 s y total de CIRA en frío 5,79 → 4,79 s, con resultados idénticos.
+[placement]
+region = "aws:us-west-2"
