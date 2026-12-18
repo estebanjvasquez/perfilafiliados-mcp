@@ -1,7 +1,14 @@
 // TASK-0040: regiones, campos, bloques e instalaciones petroleras de Venezuela para CIRA.
 //
-// Fuente: catálogo del propietario (catalogo-cira.json → catalogo.ts, generado). Este archivo agrega solo REGLAS de
-// coincidencia y, marcadas con `propuesta: true`, evidencias que el catálogo no trae (pendientes de revisión).
+// Fuente: catálogo del propietario (catalogo-cira.json → catalogo.ts, generado). Este archivo agrega REGLAS de
+// coincidencia y lo que el propietario decidió el 2026-12-18 al revisar el borrador (docs/cira/task0040/MAPA_LUGARES.md
+// en PerfilAfiliadosCPV):
+//   1. sí: las evidencias fuera del catálogo (`complemento`: empresas mixtas, Morichal, Anaco, METOR...) cuentan;
+//   2. no: «Hamaca» y «Cerro Negro» sueltos en la consulta siguen exigiendo contexto;
+//   3. sí: «Jose» suelto en la consulta es el complejo Jose (salvo «San José», «José Gregorio»...);
+//   4. sí: Santa Bárbara (Monagas) cuenta por su planta de extracción y su termoeléctrica;
+//   5. sí: Cardón IV se agrega como registro (REGISTROS_EXTRA);
+//   6. sí: Tía Juana, Lagunillas, Bachaquero, Cabimas y Urdaneta escritos solos quedan «sin precisar».
 //
 // Dos usos, que nunca se mezclan:
 //   1. resolverLugar(consulta): qué lugar pide el usuario («la fala» → Faja; «Tía Juana» → Tierra o Lago).
@@ -12,9 +19,25 @@
 // Calibrado (2026-12-18) con las 961 experiencias de las 92 empresas activas que tienen experiencias: los nombres que
 // también son palabras comunes o pueblos («Centro», «Oficina», «La Paz», «Mara», «La Victoria», «Las Mercedes»,
 // «Jose», «Morón») solo cuentan con una palabra de contexto cerca («campo», «bloque», «estación», «complejo»...).
-import { REGISTROS, PENDIENTES, CATALOGO_VERSION, type RegistroCatalogo } from './catalogo.ts';
+import { REGISTROS as REGISTROS_CATALOGO, PENDIENTES, CATALOGO_VERSION as VERSION_CATALOGO, type RegistroCatalogo } from './catalogo.ts';
 
-export { CATALOGO_VERSION };
+/** Registros agregados por decisión del propietario (2026-12-18): no están en su catálogo. */
+const REGISTROS_EXTRA: RegistroCatalogo[] = [
+	{
+		id: 'CPV-001',
+		region: 'Occidente',
+		estados: ['Falcón'],
+		actividad: 'Exploración y producción',
+		tipo: 'Bloque',
+		nombre: 'Cardón IV',
+		alias: ['Cardon 4', 'Cardón 4'],
+		contexto: 'Bloque de gas costa afuera, Golfo de Venezuela',
+		fuentes: ['Decisión del propietario, 2026-12-18'],
+	},
+];
+const REGISTROS: RegistroCatalogo[] = [...REGISTROS_CATALOGO, ...REGISTROS_EXTRA];
+/** Versión del catálogo + revisión de las reglas (sube cuando cambian las decisiones o las reglas). */
+export const CATALOGO_VERSION = VERSION_CATALOGO + '+r1';
 
 /** Minúsculas, sin tildes, solo letras y dígitos separados por un espacio, con un espacio en cada extremo. */
 export function normalizar(s: string): string {
@@ -64,8 +87,8 @@ interface Regla {
 	contexto?: string[];
 	/** Frases que se borran del texto antes de buscar (p. ej. «cardon iv» no es la refinería Cardón). */
 	excluir?: string[];
-	/** Evidencia agregada por el equipo técnico, fuera del catálogo: requiere la revisión del propietario. */
-	propuesta?: string[];
+	/** Evidencia fuera del catálogo, aceptada por el propietario (2026-12-18, decisión 1). */
+	complemento?: string[];
 	nota?: string;
 }
 
@@ -91,7 +114,7 @@ const REGLAS: Record<string, Regla> = {
 	'VE-025': { modo: 'nombre' }, // Orocual
 	'VE-026': { modo: 'nombre' }, // El Carito / Carito
 	'VE-027': { modo: 'contexto', nota: 'Pirital también es un pueblo de Monagas' },
-	'VE-028': { modo: 'contexto', contexto: ['planta', 'plantas', 'extraccion'], nota: 'Santa Bárbara del Zulia es otro lugar; en Monagas se menciona por su planta de extracción' },
+	'VE-028': { modo: 'contexto', contexto: ['planta', 'plantas', 'extraccion', 'termoelectrica'], nota: 'Santa Bárbara del Zulia es otro lugar; en Monagas cuenta por su planta de extracción y su termoeléctrica (decisión 4)' },
 	'VE-032': { modo: 'nombre' }, // Quiriquire
 	'VE-033': { modo: 'contexto', frases: ['area mayor de oficina'] },
 	'VE-037': { modo: 'nombre' }, // Corocoro
@@ -106,7 +129,8 @@ const REGLAS: Record<string, Regla> = {
 	'VE-051': { modo: 'contexto' }, // Sinco («estación de flujo Sinco D»)
 	'VE-052': { modo: 'contexto', excluir: ['guafita blend'], nota: '«crudo Guafita blend» es el nombre de un crudo, no trabajo en el campo' },
 	'VE-054': { modo: 'nombre' }, // Amuay
-	'VE-055': { modo: 'nombre', excluir: ['cardon iv'], nota: 'Cardón IV es un bloque de gas costa afuera, no la refinería' },
+	'VE-055': { modo: 'nombre', nota: 'Cardón IV (CPV-001) es un bloque de gas costa afuera, no la refinería: gana por ser la frase más larga' },
+	'CPV-001': { modo: 'nombre' }, // Cardón IV
 	'VE-056': { modo: 'nombre', nota: 'Las menciones son del sistema de transporte y la costa de Bajo Grande' },
 	'VE-057': { modo: 'nombre' }, // El Palito
 	'VE-058': { modo: 'contexto', frases: ['complejo de refinacion oriente'] },
@@ -118,13 +142,17 @@ const REGLAS: Record<string, Regla> = {
 		contexto: ['criogenico', 'terminal', 'condominio', 'industrial', 'planta'],
 		frases: ['complejo jose', 'complejo petroquimico jose', 'complejo industrial jose antonio anzoategui', 'complejo petroquimico jose antonio anzoategui', 'criogenico de jose'],
 		excluir: ['san jose', 'jose gregorio', 'jose maria', 'jose antonio paez'],
-		propuesta: ['metor', 'fertinitro', 'superoctanos'],
+		complemento: ['metor', 'fertinitro', 'superoctanos'],
 	},
 };
-/** Alias que, a diferencia del nombre principal, exigen contexto. */
+/** Alias que, a diferencia del nombre principal, exigen contexto en los textos de experiencia. */
 const ALIAS_CON_CONTEXTO: Record<string, string[]> = {
 	'VE-038': ['hamaca'], // «proyecto Hamaca» sí; «hamaca» suelta no
 	'VE-061': ['moron'],
+	'VE-062': ['jose'],
+};
+/** Alias que en la CONSULTA se leen sueltos aunque en los textos exijan contexto (decisión 3). */
+const ALIAS_SUELTOS_EN_CONSULTA: Record<string, string[]> = {
 	'VE-062': ['jose'],
 };
 
@@ -136,7 +164,7 @@ interface Region {
 	/** Frases que solo cuentan con contexto (áreas de la Faja: «bloque Junín», no «Junín»). */
 	conContexto?: { frases: string[]; contexto: string[] };
 	excluir?: string[];
-	propuesta?: string[];
+	complemento?: string[];
 	/** Cómo lo escribe el usuario (resolverLugar). */
 	consulta: string[];
 }
@@ -148,7 +176,7 @@ const REGIONES: Record<string, Region> = {
 		conContexto: { frases: AREAS_FAJA, contexto: ['bloque', 'bloques', 'area', 'division', 'distrito'] },
 		excluir: ['faja transportadora', 'fajas transportadoras'],
 		// Empresas mixtas y zonas de la Faja que aparecen en las experiencias reales (calibración 2026-12-18).
-		propuesta: ['petropiar', 'petromonagas', 'sinovensa', 'petrocedeno', 'petro san felix', 'petrosanfelix', 'petromiranda', 'petrojunin', 'petrocarabobo', 'petroindependencia', 'petrourica', 'petromacareo', 'morichal', 'san diego de cabrutica', 'cabrutica'],
+		complemento: ['petropiar', 'petromonagas', 'sinovensa', 'petrocedeno', 'petro san felix', 'petrosanfelix', 'petromiranda', 'petrojunin', 'petrocarabobo', 'petroindependencia', 'petrourica', 'petromacareo', 'morichal', 'san diego de cabrutica', 'cabrutica'],
 		consulta: ['faja', 'la faja', 'faja del orinoco', 'faja petrolifera', 'faja petrolifera del orinoco', 'fpo', 'orinoco'],
 	},
 	Lago: {
@@ -164,7 +192,7 @@ const REGIONES: Record<string, Region> = {
 	Oriente: {
 		nombre: 'Oriente',
 		frases: ['oriente', 'norte de monagas', 'monagas norte'],
-		propuesta: ['anaco', 'san tome', 'punta de mata'],
+		complemento: ['anaco', 'san tome', 'punta de mata'],
 		consulta: ['oriente', 'region oriental', 'oriente del pais', 'norte de monagas', 'monagas norte'],
 	},
 	Centro: {
@@ -196,7 +224,7 @@ interface Termino {
 	id: string; // VE-xxx, «region:Faja», «grupo:tia juana»
 	modo: 'nombre' | 'contexto';
 	contexto: string[];
-	propuesta: boolean;
+	complemento: boolean;
 }
 const registroPorId = new Map(REGISTROS.map((r) => [r.id, r]));
 const reglaDe = (r: RegistroCatalogo): Regla => REGLAS[r.id] ?? { modo: 'contexto' };
@@ -210,19 +238,19 @@ function terminosDeTexto(): { terminos: Termino[]; excluir: string[] } {
 		const conCtx = new Set((ALIAS_CON_CONTEXTO[r.id] ?? []).map(n));
 		for (const f of [r.nombre, ...r.alias, ...(g.frases ?? [])]) {
 			const frase = n(f);
-			terminos.push({ frase, id: r.id, modo: conCtx.has(frase) ? 'contexto' : g.modo, contexto: ctx, propuesta: false });
+			terminos.push({ frase, id: r.id, modo: conCtx.has(frase) ? 'contexto' : g.modo, contexto: ctx, complemento: false });
 		}
-		for (const f of g.propuesta ?? []) terminos.push({ frase: n(f), id: r.id, modo: 'nombre', contexto: ctx, propuesta: true });
+		for (const f of g.complemento ?? []) terminos.push({ frase: n(f), id: r.id, modo: 'nombre', contexto: ctx, complemento: true });
 		for (const e of g.excluir ?? []) excluir.add(n(e));
 	}
 	for (const [clave, reg] of Object.entries(REGIONES)) {
 		const id = 'region:' + clave;
-		for (const f of reg.frases) terminos.push({ frase: n(f), id, modo: 'nombre', contexto: [], propuesta: false });
-		for (const f of reg.conContexto?.frases ?? []) terminos.push({ frase: n(f), id, modo: 'contexto', contexto: reg.conContexto!.contexto, propuesta: false });
-		for (const f of reg.propuesta ?? []) terminos.push({ frase: n(f), id, modo: 'nombre', contexto: [], propuesta: true });
+		for (const f of reg.frases) terminos.push({ frase: n(f), id, modo: 'nombre', contexto: [], complemento: false });
+		for (const f of reg.conContexto?.frases ?? []) terminos.push({ frase: n(f), id, modo: 'contexto', contexto: reg.conContexto!.contexto, complemento: false });
+		for (const f of reg.complemento ?? []) terminos.push({ frase: n(f), id, modo: 'nombre', contexto: [], complemento: true });
 		for (const e of reg.excluir ?? []) excluir.add(n(e));
 	}
-	for (const g of GRUPOS_AMBIGUOS) terminos.push({ frase: g.base, id: 'grupo:' + g.base, modo: 'nombre', contexto: [], propuesta: false });
+	for (const g of GRUPOS_AMBIGUOS) terminos.push({ frase: g.base, id: 'grupo:' + g.base, modo: 'nombre', contexto: [], complemento: false });
 	// Más largas primero: «tia juana lago» gana sobre «tia juana»; «faja del orinoco» sobre «faja».
 	terminos.sort((a, b) => b.frase.length - a.frase.length);
 	return { terminos, excluir: [...excluir].sort((a, b) => b.length - a.length) };
@@ -245,7 +273,7 @@ export interface MencionLugar {
 	id: string; // VE-xxx | region:X | grupo:x
 	frase: string; // la frase encontrada (normalizada)
 	nivel: 'exacto' | 'sin_precisar';
-	propuesta: boolean;
+	complemento: boolean;
 	posicion: number;
 }
 /** Todos los lugares que un texto menciona con evidencia suficiente (sin solaparse: gana la frase más larga). */
@@ -268,7 +296,7 @@ export function lugaresEnTexto(texto: string): MencionLugar[] {
 				if (!tieneContexto(t.slice(0, i).trim().split(' '), term.contexto)) continue;
 			}
 			ocupado.push([a, b]);
-			out.push({ id: term.id, frase: term.frase, nivel: term.id.startsWith('grupo:') ? 'sin_precisar' : 'exacto', propuesta: term.propuesta, posicion: a });
+			out.push({ id: term.id, frase: term.frase, nivel: term.id.startsWith('grupo:') ? 'sin_precisar' : 'exacto', complemento: term.complemento, posicion: a });
 		}
 	}
 	return out.sort((x, y) => x.posicion - y.posicion);
@@ -303,12 +331,13 @@ function entradasDeConsulta(): EntradaConsulta[] {
 		for (const f of reg.consulta) e.push({ frase: n(f), lugar: { tipo: 'region', id: 'region:' + clave, nombre: reg.nombre, estados: estadosDeRegion(clave) }, tolerante: true });
 	for (const r of REGISTROS) {
 		const g = reglaDe(r);
-		const propuestas = new Set((g.propuesta ?? []).map(n));
-		for (const f of [r.nombre, ...r.alias, ...(g.frases ?? []), ...(g.propuesta ?? [])]) {
+		const complementos = new Set((g.complemento ?? []).map(n));
+		for (const f of [r.nombre, ...r.alias, ...(g.frases ?? []), ...(g.complemento ?? [])]) {
 			const frase = n(f);
 			// En la consulta, los nombres que piden contexto en los textos solo se leen con «campo», «bloque», etc.
-			// Las propuestas (METOR, FertiNitro) son nombres propios inequívocos.
-			const conCtx = !propuestas.has(frase) && (g.modo === 'contexto' || (ALIAS_CON_CONTEXTO[r.id] ?? []).includes(frase));
+			// Los complementos (METOR, FertiNitro) son nombres propios inequívocos; «Jose» suelto también (decisión 3).
+			const suelto = complementos.has(frase) || (ALIAS_SUELTOS_EN_CONSULTA[r.id] ?? []).includes(frase);
+			const conCtx = !suelto && (g.modo === 'contexto' || (ALIAS_CON_CONTEXTO[r.id] ?? []).includes(frase));
 			const lugar = { tipo: 'registro' as const, id: r.id, nombre: r.nombre, estados: r.estados, ...(r.contexto ? { nota: r.contexto } : {}) };
 			if (!conCtx) e.push({ frase, lugar, tolerante: frase.length >= 5 });
 			for (const c of [...(CTX_POR_TIPO[r.tipo] ?? CTX_CAMPO), ...(g.contexto ?? [])]) e.push({ frase: c + ' ' + frase, lugar, tolerante: false });
@@ -334,6 +363,8 @@ function entradasDeConsulta(): EntradaConsulta[] {
 	return e.sort((a, b) => b.frase.length - a.frase.length);
 }
 const ENTRADAS_CONSULTA = entradasDeConsulta();
+/** Frases que en la consulta tampoco son lugares del catálogo («San José», «faja transportadora»). */
+const EXCLUIR_CONSULTA = INDICE_TEXTO.excluir.map((e) => e.split(' '));
 
 /** Distancia de edición con transposición, cortada en 2. */
 function distancia(a: string, b: string): number {
@@ -363,6 +394,9 @@ export function resolverLugar(consulta: string): ResolucionLugar {
 	const ambiguos: ResolucionLugar['ambiguos'] = [];
 	const agregar = (l: LugarResuelto) => { if (!lugares.some((x) => x.id === l.id)) lugares.push(l); };
 
+	for (const ex of EXCLUIR_CONSULTA)
+		for (let i = 0; i + ex.length <= palabras.length; i++)
+			if (palabras.slice(i, i + ex.length).join(' ') === ex.join(' ')) usadas.fill(true, i, i + ex.length);
 	// Frases exactas (más largas primero), sin solaparse.
 	for (const en of ENTRADAS_CONSULTA) {
 		const largo = en.frase.split(' ').length;
@@ -425,4 +459,45 @@ export function evidenciaLugar(texto: string, objetivo: LugarResuelto): Evidenci
 			// Estados y pendientes no se prueban con experiencias: la sede no acredita trabajo (C02, C19).
 			return { coincide: false, nivel: null, menciones: [] };
 	}
+}
+
+// ── Apoyo para el filtro del Worker ──────────────────────────────────────────────────────────────
+/** ¿Este término (de un texto) puede probar el objetivo? Misma relación que usa evidenciaLugar. */
+function terminoSirve(id: string, objetivo: LugarResuelto): boolean {
+	switch (objetivo.tipo) {
+		case 'registro': {
+			const g = GRUPOS_AMBIGUOS.find((x) => x.ids.includes(objetivo.id));
+			return id === objetivo.id || (!!g && id === 'grupo:' + g.base);
+		}
+		case 'grupo': {
+			const g = GRUPOS_AMBIGUOS.find((x) => 'grupo:' + x.base === objetivo.id);
+			return id === objetivo.id || (!!g && g.ids.includes(id));
+		}
+		case 'region':
+			return regionDe(id) === objetivo.id.slice(7);
+		case 'area_faja':
+			return regionDe(id) === 'Faja';
+		default:
+			return false;
+	}
+}
+/**
+ * Frases (normalizadas) que un texto debe contener para PODER probar el objetivo: sirven para prefiltrar en SQL.
+ * La decisión final (contexto, exclusiones, frase más larga) la toma evidenciaLugar sobre el texto completo.
+ */
+export function frasesObjetivo(objetivo: LugarResuelto): string[] {
+	return [...new Set(INDICE_TEXTO.terminos.filter((t) => terminoSirve(t.id, objetivo)).map((t) => t.frase))];
+}
+/** Estados (normalizados) del registro de una mención; vacío para regiones y grupos sin registro único. */
+export function estadosDeMencion(id: string): string[] {
+	const r = registroPorId.get(id);
+	if (r) return r.estados.map(n);
+	if (id.startsWith('grupo:')) return ['zulia'];
+	return [];
+}
+/** Nombre legible de una mención (registro, región o grupo). */
+export function nombreDe(id: string): string {
+	if (id.startsWith('region:')) return REGIONES[id.slice(7)]?.nombre ?? id.slice(7);
+	if (id.startsWith('grupo:')) return id.slice(6).replace(/\b\w/g, (c) => c.toUpperCase()) + ' (sin precisar Tierra o Lago)';
+	return registroPorId.get(id)?.nombre ?? id;
 }

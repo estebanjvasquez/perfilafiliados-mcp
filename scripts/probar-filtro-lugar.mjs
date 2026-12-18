@@ -1,0 +1,57 @@
+// TASK-0040: pruebas del filtro por lugar (sin base de datos). Con el JSON de experiencias (fuera del repo) mide la
+// cobertura y comprueba que el prefiltro de SQL (frasesObjetivo) no deja fuera ninguna evidencia.
+// Uso: node scripts/probar-filtro-lugar.mjs [experiencias.json]
+import fs from 'node:fs';
+import { clasificarLugar, evidenciaPorEmpresa, fragmentoDe } from '../src/lugares/filtro-lugar.ts';
+import { frasesObjetivo, normalizar } from '../src/lugares/lugares.ts';
+
+let fallos = 0, total = 0;
+const prueba = (nombre, cond, det) => { total++; if (!cond) { fallos++; console.log('FALLA', nombre, det !== undefined ? JSON.stringify(det) : ''); } };
+const modo = (t) => clasificarLugar(t).meta.modo;
+
+prueba('la fala → experiencia', modo('la fala') === 'experiencia');
+prueba('Monagas → sede', modo('Monagas') === 'sede' && clasificarLugar('Monagas').estados[0] === 'monagas');
+prueba('Maracaibo → sede por ciudad', modo('Maracaibo') === 'sede' && clasificarLugar('Maracaibo').ciudad === 'maracaibo');
+prueba('«en la zona de Puerto La Cruz» → ciudad «puerto la cruz»', clasificarLugar('en la zona de Puerto La Cruz').ciudad === 'puerto la cruz', clasificarLugar('en la zona de Puerto La Cruz').ciudad);
+prueba('Carabobo suelto → ambiguo', modo('carabobo') === 'ambiguo');
+prueba('estado Carabobo → sede', modo('estado carabobo') === 'sede');
+prueba('Tía Juana → experiencia (sin precisar, decisión 6)', modo('Tía Juana') === 'experiencia');
+prueba('Zuata Principal → pendiente', modo('Zuata Principal') === 'pendiente');
+prueba('Faja en Monagas → experiencia con estado', modo('la faja en monagas') === 'experiencia' && clasificarLugar('la faja en monagas').estados.includes('monagas'));
+prueba('fragmento con tildes y guiones', fragmentoDe('Mantenimiento mayor en el Mejorador de PETRO-SAN FÉLIX, estado Anzoátegui', 'petro san felix').includes('PETRO-SAN FÉLIX'));
+const largo = 'x '.repeat(200) + 'trabajos en el campo El Furrial para PDVSA ' + 'y '.repeat(200);
+prueba('fragmento centrado en la mención', fragmentoDe(largo, 'el furrial').includes('El Furrial') && fragmentoDe(largo, 'el furrial').length < 260);
+
+const sintetico = [
+	{ id: 1, empresa_id: 10, descripcion: 'Mantenimiento en el mejorador de Petropiar' },
+	{ id: 2, empresa_id: 11, descripcion: 'Construcción de macollas, Faja Petrolífera del Orinoco, estado Monagas' },
+	{ id: 3, empresa_id: 12, descripcion: 'Bombas para el campo El Furrial' },
+	{ id: 4, empresa_id: 13, descripcion: 'Faja transportadora para minería' },
+	{ id: 5, empresa_id: 14, descripcion: 'Obras en Tía Juana' },
+	{ id: 6, empresa_id: 14, descripcion: 'Obras en Tía Juana Lago' },
+];
+const ev = (lugar, filas = sintetico) => { const c = clasificarLugar(lugar); return evidenciaPorEmpresa(filas, c.objetivos, c.estados); };
+prueba('Faja: Petropiar y macollas sí; faja transportadora no', JSON.stringify([...ev('la faja').keys()].sort()) === JSON.stringify(['10', '11']), [...ev('la faja').keys()]);
+prueba('Faja en Monagas: solo la que nombra Monagas (C02)', JSON.stringify([...ev('la faja en monagas').keys()]) === JSON.stringify(['11']), [...ev('la faja en monagas').keys()]);
+prueba('El Furrial exacto', ev('el furrial').get('12')?.nivel === 'exacto');
+prueba('Tía Juana: la exacta gana y cuenta 2 experiencias', ev('tia juana').get('14')?.nivel === 'exacto' && ev('tia juana').get('14')?.experiencias === 2, ev('tia juana').get('14'));
+prueba('Tía Juana Lago con «Tía Juana» suelta: sin precisar', ev('tia juana lago', [sintetico[4]]).get('14')?.nivel === 'sin_precisar');
+
+const archivo = process.argv[2];
+if (archivo) {
+	const exps = JSON.parse(fs.readFileSync(archivo, 'utf8').replace(/^\uFEFF/, ''));
+	const consultas = ['la faja', 'el lago', 'occidente', 'oriente', 'centro sur', 'region centro', 'el furrial', 'tia juana', 'jose', 'el palito', 'cardon iv', 'amuay', 'anaco', 'junin 5', 'bloque junin', 'la faja en monagas', 'cerro negro', 'campo cerro negro', 'santa barbara'];
+	for (const q of consultas) {
+		const c = clasificarLugar(q);
+		if (c.meta.modo !== 'experiencia') { console.log(q.padEnd(20), c.meta.modo); continue; }
+		const frases = [...new Set(c.objetivos.flatMap(frasesObjetivo))];
+		const re = new RegExp(' (' + frases.join('|') + ') ');
+		const pre = exps.filter((x) => re.test(normalizar(x.descripcion)));
+		const conPre = evidenciaPorEmpresa(pre, c.objetivos, c.estados), sinPre = evidenciaPorEmpresa(exps, c.objetivos, c.estados);
+		prueba('prefiltro sin pérdidas: ' + q, conPre.size === sinPre.size, { conPre: conPre.size, sinPre: sinPre.size });
+		const niveles = {}; for (const e of sinPre.values()) niveles[e.nivel] = (niveles[e.nivel] ?? 0) + 1;
+		console.log(q.padEnd(20), 'empresas', String(sinPre.size).padStart(3), 'experiencias leídas', String(pre.length).padStart(3), JSON.stringify(niveles));
+	}
+}
+console.log(`\npruebas: ${total - fallos}/${total} ${fallos ? 'CON FALLAS' : 'PASS'}`);
+process.exitCode = fallos ? 1 : 0;

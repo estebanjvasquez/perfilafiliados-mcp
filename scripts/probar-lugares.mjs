@@ -24,10 +24,13 @@ const C = {
 	'refinerías en el estado Carabobo': ['estado:carabobo'], // C09
 	'empresas con trabajos en El Palito': ['VE-057'], // C10
 	'mantenimiento en el tablazo': ['VE-060'], // C11
-	'mantenimiento de la planta de METOR en Jose': ['VE-062'], // C12 (metor, propuesta)
-	'empresas de fraccionamiento de gas en Jose': [], // C13: «en Jose» sin contexto no se fuerza
-	'proveedores que trabajaron en Hamaca': [], // C14: «Hamaca» suelta exige contexto (ver nota)
-	'experiencia en Cerro Negro': [], // C15: idem
+	'mantenimiento de la planta de METOR en Jose': ['VE-062'], // C12 (metor, complemento)
+	'empresas de fraccionamiento de gas en Jose': ['VE-062'], // C13: «Jose» suelto es el complejo (decisión 3)
+	'empresas en san jose': [], 'jose gregorio hernandez': [], // «San José» y nombres propios no son Jose
+	'servicios en cardon iv': ['CPV-001'], 'bloque cardon 4': ['CPV-001'], 'refineria cardon': ['VE-055'], // decisión 5
+	'proveedores que trabajaron en Hamaca': [], // C14: «Hamaca» suelta exige contexto (decisión 2)
+	'experiencia en Cerro Negro': [], // C15: idem (decisión 2)
+	'proveedores del proyecto hamaca': ['VE-038'], 'campo cerro negro': ['VE-042'],
 	'camión chupón': [], 'refinery': [], 'floristería para una boda': [], // C16–C18
 	'quién trabaja en Zuata Principal': ['pendiente:zuata principal'], // C19
 	'mantenimiento en occidente que incluya el lago': ['region:Occidente', 'region:Lago'], // C20
@@ -58,6 +61,10 @@ prueba('Las Mercedes de Caracas no es el campo', !lt('estacion de servicio texac
 prueba('campo San José no es Jose', !lt('localizaciones del campo san jose, bloque dzo').includes('VE-062'));
 prueba('complejo Jose sí', lt('planta metor, s.a. complejo jose, venezuela').includes('VE-062'));
 prueba('Cardón IV no es la refinería', !lt('facilidades de cardon iv').includes('VE-055'));
+prueba('Cardón IV es su propio registro (decisión 5)', lt('facilidades de cardon iv').includes('CPV-001'), lt('facilidades de cardon iv'));
+prueba('Cardón IV está en Occidente', regionDe('CPV-001') === 'Occidente');
+prueba('Santa Bárbara por su termoeléctrica (decisión 4)', lt('mantenimiento de la termoelectrica santa barbara, monagas').includes('VE-028'), lt('mantenimiento de la termoelectrica santa barbara, monagas'));
+prueba('Petropiar es evidencia de Faja (decisión 1)', evidenciaLugar('mantenimiento en el mejorador de petropiar', resolverLugar('la faja').lugares[0]).coincide);
 prueba('refinería Cardón sí', lt('unidad fcc de la refineria cardon').includes('VE-055'));
 prueba('crudo Guafita blend no es el campo', !lt('procesara crudo guafita blend (gb)').includes('VE-052'));
 prueba('faja transportadora no es la Faja', !lt('cambio de faja transportadora en planta').includes('region:Faja'));
@@ -76,16 +83,16 @@ console.log(`\npruebas: ${total - fallos}/${total} PASS`);
 const expPath = process.argv[2];
 if (expPath) {
 	const exp = JSON.parse(fs.readFileSync(expPath, 'utf8'));
-	const porRegion = {}, porId = {}, propuestas = {};
+	const porRegion = {}, porId = {}, complementos = {};
 	for (const x of exp) for (const m of lugaresEnTexto(x.descripcion)) {
 		const r = regionDe(m.id) ?? '(sin región única)';
 		(porRegion[r] ??= new Set()).add(x.empresa_id);
 		(porId[m.id] ??= new Set()).add(x.empresa_id);
-		if (m.propuesta) (propuestas[m.frase] ??= new Set()).add(x.empresa_id);
+		if (m.complemento) (complementos[m.frase] ??= new Set()).add(x.empresa_id);
 	}
 	console.log('\nempresas con evidencia por región:', Object.fromEntries(Object.entries(porRegion).map(([k, v]) => [k, v.size])));
 	const soloPropuesta = {};
 	console.log('empresas por lugar:', Object.fromEntries(Object.entries(porId).sort((a, b) => b[1].size - a[1].size).map(([k, v]) => [k, v.size])));
-	console.log('evidencias propuestas (fuera del catálogo):', Object.fromEntries(Object.entries(propuestas).map(([k, v]) => [k, v.size])));
+	console.log('evidencias complementos (fuera del catálogo):', Object.fromEntries(Object.entries(complementos).map(([k, v]) => [k, v.size])));
 }
 process.exit(fallos ? 1 : 0);

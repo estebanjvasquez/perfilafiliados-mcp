@@ -5,6 +5,7 @@ import { getSql } from './db';
 import { computePhraseEvidence, mergePhraseEvidence, rankedIds, countDirectCompanies, debugCanonicalSearch, compareTierThenScore, TIER_NAME } from './hybrid-search';
 import { buildExplanations } from './search-explain';
 import { searchTwoGroups } from './two-groups';
+import { clasificarLugar, planificarLugar, type PlanLugar } from './lugares/filtro-lugar';
 
 /**
  * Fase MCP-3 (ver docs/taxonomia/plan_mcp_cira.md de PerfilAfiliadosCPV): `search_empresas` y
@@ -312,6 +313,10 @@ export function registerEmpresaTools(server: McpServer, env: Env): void {
 				'(con datos reales desde el 15 sep 2026, Fase 3/4 de taxonomía) - rara vez hace falta usarlo ' +
 				'porque "query" en texto libre ya encuentra esas categorías automáticamente; reservarlo para ' +
 				'cuando el usuario da un código CPV exacto o pide explícitamente navegar la taxonomía por código. ' +
+				'"lugar" (TASK-0040) recibe el lugar tal como lo escribió el usuario: región petrolera (Faja, Lago, ' +
+				'Occidente, Oriente, Centro, Centro Sur), campo, bloque, refinería o complejo (El Furrial, Junín 5, ' +
+				'El Palito, Jose...), estado o ciudad. Regiones, campos e instalaciones se prueban con las experiencias ' +
+				'de la empresa; estados y ciudades, con su sede. Con "lugar" la respuesta es {resultados, lugar}. ' +
 				'Si antes llamaste a "resolve_search_intent" para esta misma consulta, pasá su resultado en ' +
 				'"resolvedPhrases" (ver ese parámetro) - si te devolvió una pregunta de aclaración, no llames a ' +
 				'esta tool todavía, respondé esa pregunta primero.',
@@ -319,6 +324,15 @@ export function registerEmpresaTools(server: McpServer, env: Env): void {
 				query: z.string().min(2).optional().describe('Texto libre: nombre de empresa, servicio o sector'),
 				sector: z.string().optional().describe('Nombre (parcial) de uno de los 8 sectores institucionales, ej. "construccion"'),
 				ciudad: z.string().optional().describe('Nombre (parcial) de ciudad o estado, ej. "maracaibo" o "zulia"'),
+				lugar: z
+					.string()
+					.min(2)
+					.max(120)
+					.optional()
+					.describe(
+						'TASK-0040: lugar tal como lo escribió el usuario (región, campo, bloque, refinería, complejo, estado o ' +
+							'ciudad; tolera erratas como "la fala"). Si es ambiguo devuelve las opciones sin buscar.'
+					),
 				categoria_codigo: z
 					.string()
 					.optional()
@@ -382,8 +396,8 @@ export function registerEmpresaTools(server: McpServer, env: Env): void {
 					),
 			},
 		},
-		async ({ query, sector, ciudad, categoria_codigo, tipo_oferta, limit, resolvedPhrases, explain, grupos, debug }) => {
-			if (!query && !sector && !ciudad && !categoria_codigo) {
+		async ({ query, sector, ciudad, lugar, categoria_codigo, tipo_oferta, limit, resolvedPhrases, explain, grupos, debug }) => {
+			if (!query && !sector && !ciudad && !lugar && !categoria_codigo) {
 				return {
 					content: [
 						{
@@ -442,11 +456,54 @@ export function registerEmpresaTools(server: McpServer, env: Env): void {
 				return conditions;
 			}
 
+			/** TASK-0040: la respuesta con `lugar` es {resultados, lugar}; sin él, la lista de siempre. */
+			const responder = (resultados: unknown[], plan: PlanLugar | null, respaldo = false) => ({
+				content: [
+					{
+						type: 'text' as const,
+						text: JSON.stringify(lugar && plan ? { resultados, lugar: { ...plan.meta, respaldo } } : resultados, null, 2),
+					},
+				],
+			});
+			/** Cada fila con evidencia en el lugar lleva la frase de la experiencia que lo prueba. */
+			const conEvidencia = <T extends { id: number | string }>(rows: T[], plan: PlanLugar | null, respaldo = false) =>
+				!plan?.evidencia || respaldo
+					? rows
+					: rows.map((r) => {
+							const ev = plan.evidencia!.get(String(r.id));
+							return ev ? { ...r, lugar_evidencia: ev } : r;
+						});
+
 			try {
+				// TASK-0040: el lugar se resuelve sin base de datos; si es ambiguo o pendiente, no se busca.
+				let planP: Promise<PlanLugar> | null = null;
+				if (lugar) {
+					const previo = clasificarLugar(lugar);
+					if (previo.meta.modo === 'ambiguo' || previo.meta.modo === 'pendiente') {
+						return responder([], { meta: previo.meta, acepta: null, evidencia: null, ids: null });
+					}
+					// En paralelo con la búsqueda: solo lee las experiencias que pueden probar el lugar.
+					planP = planificarLugar(sql, lugar);
+					planP.catch(() => {});
+				}
+
 				// Sin "query": filtro estructurado puro (sector/ciudad/categoria_codigo) - no hay texto
 				// libre que interpretar, no hace falta el buscador híbrido.
 				if (!query) {
+					const plan = planP ? await planP : null;
 					const conditions = [sql`e.status_id = 1`, ...structuredFilters()];
+					if (plan?.ids) {
+						if (plan.ids.length === 0) return responder([], plan);
+						conditions.push(sql`e.id in ${sql(plan.ids)}`);
+					}
+					const sede = plan && !plan.ids ? plan.sede : null;
+					if (sede?.estados.length) {
+						conditions.push(sede.estados.map((s) => sql`unaccent(st.state_name) ilike ${'%' + s + '%'}`).reduce((a, c) => sql`${a} or ${c}`));
+					} else if (sede?.ciudad) {
+						conditions.push(
+							sql`(unaccent(c.city_name) ilike unaccent(${'%' + sede.ciudad + '%'}) or unaccent(st.state_name) ilike unaccent(${'%' + sede.ciudad + '%'}))`
+						);
+					}
 					const where = conditions.reduce((acc, c) => sql`${acc} and ${c}`);
 					const rows = await sql<EmpresaSearchRow[]>`
 						${empresaSelectAndJoins(sql)}
@@ -457,33 +514,63 @@ export function registerEmpresaTools(server: McpServer, env: Env): void {
 					const matchedVia = [
 						sector ? `sector: ${sector}` : null,
 						ciudad ? `ciudad o estado: ${ciudad}` : null,
+						lugar && plan ? `lugar: ${plan.meta.lugares.map((l) => l.nombre).join(', ') || lugar}` : null,
 						categoria_codigo ? `categoría CPV: ${categoria_codigo}` : null,
 					]
 						.filter((p): p is string => !!p)
 						.join(' · ');
-					const tagged = rows.map((r, i) => ({
-						...r,
-						match_type: 'exact' as const,
-						matched_via: matchedVia,
-						...(explain
-							? {
-									explain: {
-										posicion: i + 1,
-										puntaje: null,
-										puntaje_relativo: null,
-										fuentes: [{ fuente: 'Filtro', tipo: 'coincide', detalle: matchedVia }],
-										formula: 'sin texto libre: filtro estructurado, orden alfabético',
-									},
-								}
-							: {}),
-					}));
-					return { content: [{ type: 'text' as const, text: JSON.stringify(tagged, null, 2) }] };
+					// TASK-0040: con lugar probado por experiencias, primero la evidencia exacta y la más repetida.
+					const ev = plan?.evidencia ?? null;
+					const RANGO = { exacto: 3, region: 2, sin_precisar: 1 } as const;
+					const ordered = ev
+						? [...rows].sort((a, b) => {
+								const x = ev.get(String(a.id))!, y = ev.get(String(b.id))!;
+								return RANGO[y.nivel] - RANGO[x.nivel] || y.experiencias - x.experiencias || a.name.localeCompare(b.name);
+							})
+						: rows;
+					const tagged = ordered.map((r, i) => {
+						const e = ev?.get(String(r.id));
+						return {
+							...r,
+							match_type: 'exact' as const,
+							matched_via: matchedVia,
+							// Con lugar probado por experiencias, la tarjeta es de «experiencia» con el fragmento que lo prueba.
+							...(e
+								? {
+										grupo: 'experiencia' as const,
+										match_level: 'declarado',
+										capacidad: null,
+										capacidades: [],
+										experiencias_relacionadas: [{ experiencia_id: e.experiencia_id, fragmento: e.fragmento, via: 'literal' as const }],
+										nota_experiencia: 'La experiencia no acredita por sí sola fabricación o comercialización',
+										lugar_evidencia: e,
+									}
+								: {}),
+							...(explain
+								? {
+										explain: {
+											posicion: i + 1,
+											puntaje: null,
+											puntaje_relativo: null,
+											fuentes: [{ fuente: 'Filtro', tipo: 'coincide', detalle: matchedVia }],
+											formula: e
+												? 'sin texto libre: empresas con experiencias en el lugar (primero la mención exacta y la más repetida)'
+												: 'sin texto libre: filtro estructurado, orden alfabético',
+										},
+									}
+								: {}),
+						};
+					});
+					return responder(tagged, plan);
 				}
+
+				// TASK-0040: si el lugar deja 0 empresas, se muestran las de todo el país y la respuesta lo dice.
+				const estadoLugar = { respaldo: false };
 
 				// TASK-0029: alternativa B (dos grupos), solo si se pide. Mismo filtro de empresas activas y de
 				// sector/ciudad/categoría que el camino de siempre.
 				if (grupos) {
-					const grouped = await searchTwoGroups(
+					const grouped = await searchTwoGroups<EmpresaSearchRow>(
 						sql,
 						env,
 						query,
@@ -498,9 +585,11 @@ export function registerEmpresaTools(server: McpServer, env: Env): void {
 								where ${where}
 							`;
 						},
-						!!explain
+						!!explain,
+						planP ? { filtro: planP.then((p) => p.acepta as ((row: EmpresaSearchRow) => boolean) | null), estado: estadoLugar } : undefined
 					);
-					return { content: [{ type: 'text' as const, text: JSON.stringify(grouped, null, 2) }] };
+					const plan = planP ? await planP : null;
+					return responder(conEvidencia(grouped, plan, estadoLugar.respaldo), plan, estadoLugar.respaldo);
 				}
 
 				// Con "query": buscador híbrido de Fase MCP-7 (SQL estructurado + full-text + vectorial +
@@ -525,7 +614,7 @@ export function registerEmpresaTools(server: McpServer, env: Env): void {
 				const ranked = rankedIds(fusedEvidence);
 
 				if (ranked.length === 0) {
-					return { content: [{ type: 'text' as const, text: JSON.stringify([], null, 2) }] };
+					return responder([], planP ? await planP : null);
 				}
 
 				const directCompanyCount = countDirectCompanies(phraseDetails[0].namedLists);
@@ -535,10 +624,18 @@ export function registerEmpresaTools(server: McpServer, env: Env): void {
 				const conditions = [sql`e.status_id = 1`, sql`e.id in ${sql(candidateIds)}`, ...structuredFilters()];
 				const where = conditions.reduce((acc, c) => sql`${acc} and ${c}`);
 
-				const rows = await sql<EmpresaSearchRow[]>`
+				const todas = await sql<EmpresaSearchRow[]>`
 					${empresaSelectAndJoins(sql)}
 					where ${where}
 				`;
+				// TASK-0040: mismo filtro por lugar que el modo de dos grupos, antes del corte y con respaldo.
+				const plan = planP ? await planP : null;
+				let rows: EmpresaSearchRow[] = todas;
+				if (plan?.acepta) {
+					const enLugar = todas.filter(plan.acepta);
+					if (enLugar.length) rows = enLugar;
+					else estadoLugar.respaldo = true;
+				}
 
 				const evidenceByEmpresaId = new Map(ranked.map((r) => [r.empresa_id, r]));
 				const tagged = rows
@@ -560,7 +657,7 @@ export function registerEmpresaTools(server: McpServer, env: Env): void {
 					.slice(0, effectiveLimit);
 
 				if (!explain) {
-					return { content: [{ type: 'text' as const, text: JSON.stringify(tagged.map((c) => c.row), null, 2) }] };
+					return responder(conEvidencia(tagged.map((c) => c.row), plan, estadoLugar.respaldo), plan, estadoLugar.respaldo);
 				}
 
 				// TASK-0013: explicación por resultado, calculada DESPUÉS de ordenar y cortar - solo lee.
@@ -572,7 +669,7 @@ export function registerEmpresaTools(server: McpServer, env: Env): void {
 					new Map(tagged.map((c) => [String(c.row.id), c.score]))
 				);
 				const withExplain = tagged.map((c) => ({ ...c.row, explain: explanations.get(String(c.row.id)) ?? null }));
-				return { content: [{ type: 'text' as const, text: JSON.stringify(withExplain, null, 2) }] };
+				return responder(conEvidencia(withExplain, plan, estadoLugar.respaldo), plan, estadoLugar.respaldo);
 			} finally {
 				await sql.end({ timeout: 1 });
 			}

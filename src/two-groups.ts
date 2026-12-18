@@ -255,6 +255,9 @@ export type TwoGroupRow<R> = R & {
 /**
  * Búsqueda de dos grupos. `fetchRows(ids)` devuelve las filas de empresa ya filtradas (activas y filtros
  * estructurados del pedido); el orden lo decide esta función.
+ *
+ * TASK-0040: `lugar.filtro` (opcional) acota además por lugar ANTES del corte de cada grupo. Si deja 0 empresas,
+ * no se aplica y `lugar.estado.respaldo` queda en true (se muestran las de todo el país y se explica).
  */
 export async function searchTwoGroups<R extends { id: number | string }>(
 	sql: Sql,
@@ -263,7 +266,8 @@ export async function searchTwoGroups<R extends { id: number | string }>(
 	resolvedPhrases: string[] | undefined,
 	limits: { max: number; exactMax: number },
 	fetchRows: (ids: string[]) => Promise<R[]>,
-	explain: boolean
+	explain: boolean,
+	lugar?: { filtro: Promise<((row: R) => boolean) | null>; estado: { respaldo: boolean } }
 ): Promise<TwoGroupRow<R>[]> {
 	const groupsOfPhrases = dedupPhrases([query, ...(resolvedPhrases ?? [])]);
 	if (groupsOfPhrases.length === 0) return [];
@@ -282,7 +286,15 @@ export async function searchTwoGroups<R extends { id: number | string }>(
 	const capLimit = directCompanyCount > limits.max ? limits.exactMax : limits.max;
 
 	const candidateIds = Array.from(new Set([...capRanked, ...expRanked].map((r) => String(r.empresa_id))));
-	const rows = await fetchRows(candidateIds);
+	let rows = await fetchRows(candidateIds);
+	if (lugar) {
+		const acepta = await lugar.filtro;
+		if (acepta) {
+			const enLugar = rows.filter(acepta);
+			if (enLugar.length) rows = enLugar;
+			else lugar.estado.respaldo = true;
+		}
+	}
 	const rowById = new Map(rows.map((r) => [String(r.id), r]));
 
 	const group1 = capRanked.filter((r) => rowById.has(String(r.empresa_id))).slice(0, capLimit);
