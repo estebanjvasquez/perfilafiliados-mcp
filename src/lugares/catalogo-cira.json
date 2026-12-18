@@ -1,0 +1,1272 @@
+{
+  "version": "2026-12-18",
+  "alcance": "Base geográfica para pruebas. No acredita vigencia operativa ni relación con afiliados. No importar en sistemas activos sin revisión y autorización.",
+  "regiones": {
+    "principales": [
+      "Occidente",
+      "Oriente",
+      "Lago",
+      "Faja"
+    ],
+    "adicionales": [
+      "Centro",
+      "Centro Sur"
+    ],
+    "areasFaja": [
+      "Boyacá",
+      "Junín",
+      "Ayacucho",
+      "Carabobo"
+    ]
+  },
+  "registros": [
+    {
+      "id": "VE-001",
+      "region": "Occidente",
+      "estados": [
+        "Zulia"
+      ],
+      "actividad": "Exploración y producción",
+      "tipo": "Campo",
+      "nombre": "Boscán",
+      "alias": [],
+      "contexto": "Costa Occidental",
+      "fuentes": [
+        "P14"
+      ]
+    },
+    {
+      "id": "VE-002",
+      "region": "Occidente",
+      "estados": [
+        "Zulia"
+      ],
+      "actividad": "Exploración y producción",
+      "tipo": "Campo",
+      "nombre": "Mene Grande",
+      "alias": [
+        "Menegrande"
+      ],
+      "contexto": "",
+      "fuentes": [
+        "R"
+      ]
+    },
+    {
+      "id": "VE-003",
+      "region": "Occidente",
+      "estados": [
+        "Zulia"
+      ],
+      "actividad": "Exploración y producción",
+      "tipo": "Campo",
+      "nombre": "La Paz",
+      "alias": [],
+      "contexto": "Costa Occidental",
+      "fuentes": [
+        "UCV"
+      ]
+    },
+    {
+      "id": "VE-004",
+      "region": "Occidente",
+      "estados": [
+        "Zulia"
+      ],
+      "actividad": "Exploración y producción",
+      "tipo": "Campo",
+      "nombre": "Mara",
+      "alias": [],
+      "contexto": "Costa Occidental",
+      "fuentes": [
+        "UCV"
+      ]
+    },
+    {
+      "id": "VE-005",
+      "region": "Occidente",
+      "estados": [
+        "Zulia"
+      ],
+      "actividad": "Exploración y producción",
+      "tipo": "Campo",
+      "nombre": "La Concepción",
+      "alias": [],
+      "contexto": "Costa Occidental",
+      "fuentes": [
+        "UCV"
+      ]
+    },
+    {
+      "id": "VE-006",
+      "region": "Occidente",
+      "estados": [
+        "Zulia"
+      ],
+      "actividad": "Exploración y producción",
+      "tipo": "Campo",
+      "nombre": "La Rosa",
+      "alias": [],
+      "contexto": "Costa Oriental del Lago",
+      "fuentes": [
+        "RO"
+      ]
+    },
+    {
+      "id": "VE-007",
+      "region": "Occidente",
+      "estados": [
+        "Zulia"
+      ],
+      "actividad": "Exploración y producción",
+      "tipo": "Campo",
+      "nombre": "Tía Juana Tierra",
+      "alias": [],
+      "contexto": "Costa Oriental del Lago",
+      "fuentes": [
+        "P14"
+      ]
+    },
+    {
+      "id": "VE-008",
+      "region": "Occidente",
+      "estados": [
+        "Zulia"
+      ],
+      "actividad": "Exploración y producción",
+      "tipo": "Campo",
+      "nombre": "Lagunillas Tierra",
+      "alias": [],
+      "contexto": "Costa Oriental del Lago",
+      "fuentes": [
+        "P14"
+      ]
+    },
+    {
+      "id": "VE-009",
+      "region": "Occidente",
+      "estados": [
+        "Trujillo"
+      ],
+      "actividad": "Exploración y producción",
+      "tipo": "Campo",
+      "nombre": "Barúa",
+      "alias": [],
+      "contexto": "Barúa–Motatán",
+      "fuentes": [
+        "R",
+        "RH"
+      ]
+    },
+    {
+      "id": "VE-010",
+      "region": "Occidente",
+      "estados": [
+        "Trujillo"
+      ],
+      "actividad": "Exploración y producción",
+      "tipo": "Campo",
+      "nombre": "Motatán",
+      "alias": [],
+      "contexto": "Barúa–Motatán",
+      "fuentes": [
+        "R",
+        "RH"
+      ]
+    },
+    {
+      "id": "VE-011",
+      "region": "Occidente",
+      "estados": [
+        "Falcón"
+      ],
+      "actividad": "Exploración y producción",
+      "tipo": "Campo",
+      "nombre": "Tiguaje",
+      "alias": [],
+      "contexto": "",
+      "fuentes": [
+        "TIG"
+      ]
+    },
+    {
+      "id": "VE-012",
+      "region": "Occidente",
+      "estados": [
+        "Falcón"
+      ],
+      "actividad": "Exploración y producción",
+      "tipo": "Campo",
+      "nombre": "Cumarebo",
+      "alias": [],
+      "contexto": "",
+      "fuentes": [
+        "CUM"
+      ]
+    },
+    {
+      "id": "VE-013",
+      "region": "Lago",
+      "estados": [
+        "Zulia"
+      ],
+      "actividad": "Exploración y producción",
+      "tipo": "Campo",
+      "nombre": "Cabimas Lago",
+      "alias": [],
+      "contexto": "Lago de Maracaibo",
+      "fuentes": [
+        "PM"
+      ]
+    },
+    {
+      "id": "VE-014",
+      "region": "Lago",
+      "estados": [
+        "Zulia"
+      ],
+      "actividad": "Exploración y producción",
+      "tipo": "Campo",
+      "nombre": "Tía Juana Lago",
+      "alias": [],
+      "contexto": "Lago de Maracaibo",
+      "fuentes": [
+        "P14",
+        "PM"
+      ]
+    },
+    {
+      "id": "VE-015",
+      "region": "Lago",
+      "estados": [
+        "Zulia"
+      ],
+      "actividad": "Exploración y producción",
+      "tipo": "Campo",
+      "nombre": "Lagunillas Lago",
+      "alias": [],
+      "contexto": "Lago de Maracaibo",
+      "fuentes": [
+        "P14",
+        "PM"
+      ]
+    },
+    {
+      "id": "VE-016",
+      "region": "Lago",
+      "estados": [
+        "Zulia"
+      ],
+      "actividad": "Exploración y producción",
+      "tipo": "Campo",
+      "nombre": "Bachaquero Lago",
+      "alias": [],
+      "contexto": "Lago de Maracaibo",
+      "fuentes": [
+        "P14"
+      ]
+    },
+    {
+      "id": "VE-017",
+      "region": "Lago",
+      "estados": [
+        "Zulia"
+      ],
+      "actividad": "Exploración y producción",
+      "tipo": "Campo",
+      "nombre": "Urdaneta Este Lago",
+      "alias": [],
+      "contexto": "Lago de Maracaibo",
+      "fuentes": [
+        "P14"
+      ]
+    },
+    {
+      "id": "VE-018",
+      "region": "Lago",
+      "estados": [
+        "Zulia"
+      ],
+      "actividad": "Exploración y producción",
+      "tipo": "Campo",
+      "nombre": "Urdaneta Oeste Lago",
+      "alias": [],
+      "contexto": "Lago de Maracaibo",
+      "fuentes": [
+        "P14"
+      ]
+    },
+    {
+      "id": "VE-019",
+      "region": "Lago",
+      "estados": [
+        "Zulia"
+      ],
+      "actividad": "Exploración y producción",
+      "tipo": "Campo",
+      "nombre": "Lama",
+      "alias": [],
+      "contexto": "Lago de Maracaibo",
+      "fuentes": [
+        "UCV"
+      ]
+    },
+    {
+      "id": "VE-020",
+      "region": "Lago",
+      "estados": [
+        "Zulia"
+      ],
+      "actividad": "Exploración y producción",
+      "tipo": "Campo",
+      "nombre": "Lamar",
+      "alias": [],
+      "contexto": "Lago de Maracaibo",
+      "fuentes": [
+        "UCV"
+      ]
+    },
+    {
+      "id": "VE-021",
+      "region": "Lago",
+      "estados": [
+        "Zulia"
+      ],
+      "actividad": "Exploración y producción",
+      "tipo": "Campo",
+      "nombre": "Centro",
+      "alias": [
+        "Bloque III: Centro"
+      ],
+      "contexto": "Lago de Maracaibo",
+      "fuentes": [
+        "P14",
+        "UCV"
+      ]
+    },
+    {
+      "id": "VE-022",
+      "region": "Lago",
+      "estados": [
+        "Zulia"
+      ],
+      "actividad": "Exploración y producción",
+      "tipo": "Campo",
+      "nombre": "Ceuta",
+      "alias": [
+        "Bloque VII: Ceuta"
+      ],
+      "contexto": "Lago de Maracaibo",
+      "fuentes": [
+        "P14",
+        "UCV"
+      ]
+    },
+    {
+      "id": "VE-023",
+      "region": "Oriente",
+      "estados": [
+        "Monagas"
+      ],
+      "actividad": "Exploración y producción",
+      "tipo": "Campo",
+      "nombre": "El Furrial",
+      "alias": [
+        "Furrial"
+      ],
+      "contexto": "Monagas Norte",
+      "fuentes": [
+        "P14",
+        "CGR"
+      ]
+    },
+    {
+      "id": "VE-024",
+      "region": "Oriente",
+      "estados": [
+        "Monagas"
+      ],
+      "actividad": "Exploración y producción",
+      "tipo": "Campo",
+      "nombre": "Jusepín",
+      "alias": [],
+      "contexto": "Monagas Norte",
+      "fuentes": [
+        "P14",
+        "CGR"
+      ]
+    },
+    {
+      "id": "VE-025",
+      "region": "Oriente",
+      "estados": [
+        "Monagas"
+      ],
+      "actividad": "Exploración y producción",
+      "tipo": "Campo",
+      "nombre": "Orocual",
+      "alias": [],
+      "contexto": "Monagas Norte",
+      "fuentes": [
+        "P14",
+        "CGR"
+      ]
+    },
+    {
+      "id": "VE-026",
+      "region": "Oriente",
+      "estados": [
+        "Monagas"
+      ],
+      "actividad": "Exploración y producción",
+      "tipo": "Campo",
+      "nombre": "El Carito",
+      "alias": [
+        "Carito"
+      ],
+      "contexto": "Monagas Norte",
+      "fuentes": [
+        "P14",
+        "CGR"
+      ]
+    },
+    {
+      "id": "VE-027",
+      "region": "Oriente",
+      "estados": [
+        "Monagas"
+      ],
+      "actividad": "Exploración y producción",
+      "tipo": "Campo",
+      "nombre": "Pirital",
+      "alias": [],
+      "contexto": "Monagas Norte",
+      "fuentes": [
+        "CGR"
+      ]
+    },
+    {
+      "id": "VE-028",
+      "region": "Oriente",
+      "estados": [
+        "Monagas"
+      ],
+      "actividad": "Exploración y producción",
+      "tipo": "Campo",
+      "nombre": "Santa Bárbara",
+      "alias": [],
+      "contexto": "",
+      "fuentes": [
+        "P14"
+      ]
+    },
+    {
+      "id": "VE-029",
+      "region": "Oriente",
+      "estados": [
+        "Monagas"
+      ],
+      "actividad": "Exploración y producción",
+      "tipo": "Campo",
+      "nombre": "Mulata",
+      "alias": [],
+      "contexto": "",
+      "fuentes": [
+        "P14"
+      ]
+    },
+    {
+      "id": "VE-030",
+      "region": "Oriente",
+      "estados": [
+        "Monagas"
+      ],
+      "actividad": "Exploración y producción",
+      "tipo": "Campo",
+      "nombre": "Travi",
+      "alias": [],
+      "contexto": "",
+      "fuentes": [
+        "P14"
+      ]
+    },
+    {
+      "id": "VE-031",
+      "region": "Oriente",
+      "estados": [
+        "Monagas"
+      ],
+      "actividad": "Exploración y producción",
+      "tipo": "Campo",
+      "nombre": "Boquerón",
+      "alias": [],
+      "contexto": "",
+      "fuentes": [
+        "P14"
+      ]
+    },
+    {
+      "id": "VE-032",
+      "region": "Oriente",
+      "estados": [
+        "Monagas"
+      ],
+      "actividad": "Exploración y producción",
+      "tipo": "Campo",
+      "nombre": "Quiriquire",
+      "alias": [],
+      "contexto": "",
+      "fuentes": [
+        "R"
+      ]
+    },
+    {
+      "id": "VE-033",
+      "region": "Oriente",
+      "estados": [
+        "Anzoátegui"
+      ],
+      "actividad": "Exploración y producción",
+      "tipo": "Campo",
+      "nombre": "Oficina",
+      "alias": [],
+      "contexto": "Área Mayor de Oficina",
+      "fuentes": [
+        "OF"
+      ]
+    },
+    {
+      "id": "VE-034",
+      "region": "Oriente",
+      "estados": [
+        "Anzoátegui"
+      ],
+      "actividad": "Exploración y producción",
+      "tipo": "Campo",
+      "nombre": "Limón",
+      "alias": [],
+      "contexto": "Área Mayor de Oficina",
+      "fuentes": [
+        "LI"
+      ]
+    },
+    {
+      "id": "VE-035",
+      "region": "Oriente",
+      "estados": [
+        "Guárico"
+      ],
+      "actividad": "Exploración y producción",
+      "tipo": "Campo",
+      "nombre": "Las Mercedes",
+      "alias": [],
+      "contexto": "",
+      "fuentes": [
+        "LM"
+      ]
+    },
+    {
+      "id": "VE-036",
+      "region": "Oriente",
+      "estados": [
+        "Delta Amacuro"
+      ],
+      "actividad": "Exploración y producción",
+      "tipo": "Campo",
+      "nombre": "Tucupita",
+      "alias": [],
+      "contexto": "",
+      "fuentes": [
+        "PM",
+        "TU"
+      ]
+    },
+    {
+      "id": "VE-037",
+      "region": "Oriente",
+      "estados": [
+        "Sucre"
+      ],
+      "actividad": "Exploración y producción",
+      "tipo": "Campo",
+      "nombre": "Corocoro",
+      "alias": [],
+      "contexto": "Costa afuera",
+      "fuentes": [
+        "P14"
+      ]
+    },
+    {
+      "id": "VE-038",
+      "region": "Faja",
+      "estados": [
+        "Anzoátegui"
+      ],
+      "actividad": "Exploración y producción",
+      "tipo": "Campo",
+      "nombre": "Huyaparí",
+      "alias": [
+        "Huyapari",
+        "Hamaca"
+      ],
+      "contexto": "Ayacucho",
+      "fuentes": [
+        "P14",
+        "CV"
+      ]
+    },
+    {
+      "id": "VE-039",
+      "region": "Faja",
+      "estados": [
+        "Anzoátegui"
+      ],
+      "actividad": "Exploración y producción",
+      "tipo": "Campo",
+      "nombre": "Bare",
+      "alias": [],
+      "contexto": "",
+      "fuentes": [
+        "P14"
+      ]
+    },
+    {
+      "id": "VE-040",
+      "region": "Faja",
+      "estados": [
+        "Anzoátegui"
+      ],
+      "actividad": "Exploración y producción",
+      "tipo": "Campo",
+      "nombre": "Dobokubi",
+      "alias": [],
+      "contexto": "",
+      "fuentes": [
+        "P14"
+      ]
+    },
+    {
+      "id": "VE-041",
+      "region": "Faja",
+      "estados": [
+        "Anzoátegui"
+      ],
+      "actividad": "Exploración y producción",
+      "tipo": "Campo",
+      "nombre": "Melones",
+      "alias": [],
+      "contexto": "",
+      "fuentes": [
+        "P14"
+      ]
+    },
+    {
+      "id": "VE-042",
+      "region": "Faja",
+      "estados": [
+        "Anzoátegui",
+        "Monagas"
+      ],
+      "actividad": "Exploración y producción",
+      "tipo": "Campo",
+      "nombre": "Cerro Negro",
+      "alias": [],
+      "contexto": "Carabobo (área Faja)",
+      "fuentes": [
+        "P14"
+      ]
+    },
+    {
+      "id": "VE-043",
+      "region": "Faja",
+      "estados": [
+        "Monagas"
+      ],
+      "actividad": "Exploración y producción",
+      "tipo": "Campo",
+      "nombre": "Jobo",
+      "alias": [],
+      "contexto": "",
+      "fuentes": [
+        "P14"
+      ]
+    },
+    {
+      "id": "VE-044",
+      "region": "Faja",
+      "estados": [
+        "Monagas"
+      ],
+      "actividad": "Exploración y producción",
+      "tipo": "Campo",
+      "nombre": "Uverito",
+      "alias": [],
+      "contexto": "",
+      "fuentes": [
+        "P14"
+      ]
+    },
+    {
+      "id": "VE-045",
+      "region": "Faja",
+      "estados": [
+        "Guárico"
+      ],
+      "actividad": "Exploración y producción",
+      "tipo": "Bloque",
+      "nombre": "Boyacá 8",
+      "alias": [],
+      "contexto": "Boyacá",
+      "fuentes": [
+        "G387"
+      ]
+    },
+    {
+      "id": "VE-046",
+      "region": "Faja",
+      "estados": [
+        "Guárico",
+        "Anzoátegui"
+      ],
+      "actividad": "Exploración y producción",
+      "tipo": "Bloque",
+      "nombre": "Junín 5",
+      "alias": [],
+      "contexto": "Junín",
+      "fuentes": [
+        "G590",
+        "ENI"
+      ]
+    },
+    {
+      "id": "VE-047",
+      "region": "Faja",
+      "estados": [
+        "Guárico",
+        "Anzoátegui"
+      ],
+      "actividad": "Exploración y producción",
+      "tipo": "Bloque",
+      "nombre": "Junín 12",
+      "alias": [
+        "Norte Zuata (bloque)"
+      ],
+      "contexto": "Junín",
+      "fuentes": [
+        "G395"
+      ]
+    },
+    {
+      "id": "VE-048",
+      "region": "Faja",
+      "estados": [
+        "Anzoátegui"
+      ],
+      "actividad": "Exploración y producción",
+      "tipo": "Bloque",
+      "nombre": "Junín 13",
+      "alias": [],
+      "contexto": "Junín",
+      "fuentes": [
+        "G395"
+      ]
+    },
+    {
+      "id": "VE-049",
+      "region": "Faja",
+      "estados": [
+        "Anzoátegui",
+        "Monagas"
+      ],
+      "actividad": "Exploración y producción",
+      "tipo": "Bloque",
+      "nombre": "Carabobo 1 Centro y Norte",
+      "alias": [],
+      "contexto": "Carabobo (área Faja)",
+      "fuentes": [
+        "G476"
+      ]
+    },
+    {
+      "id": "VE-050",
+      "region": "Centro Sur",
+      "estados": [
+        "Barinas"
+      ],
+      "actividad": "Exploración y producción",
+      "tipo": "Campo",
+      "nombre": "Silvestre",
+      "alias": [],
+      "contexto": "Barinas–Apure",
+      "fuentes": [
+        "CGBA",
+        "P14"
+      ]
+    },
+    {
+      "id": "VE-051",
+      "region": "Centro Sur",
+      "estados": [
+        "Barinas"
+      ],
+      "actividad": "Exploración y producción",
+      "tipo": "Campo",
+      "nombre": "Sinco",
+      "alias": [],
+      "contexto": "Barinas–Apure",
+      "fuentes": [
+        "CGBA"
+      ]
+    },
+    {
+      "id": "VE-052",
+      "region": "Centro Sur",
+      "estados": [
+        "Apure"
+      ],
+      "actividad": "Exploración y producción",
+      "tipo": "Campo",
+      "nombre": "Guafita",
+      "alias": [],
+      "contexto": "Barinas–Apure",
+      "fuentes": [
+        "CGBA",
+        "GU"
+      ]
+    },
+    {
+      "id": "VE-053",
+      "region": "Centro Sur",
+      "estados": [
+        "Apure"
+      ],
+      "actividad": "Exploración y producción",
+      "tipo": "Campo",
+      "nombre": "La Victoria",
+      "alias": [],
+      "contexto": "Barinas–Apure",
+      "fuentes": [
+        "CGBA"
+      ]
+    },
+    {
+      "id": "VE-054",
+      "region": "Occidente",
+      "estados": [
+        "Falcón"
+      ],
+      "actividad": "Refinación",
+      "tipo": "Refinería",
+      "nombre": "Amuay",
+      "alias": [],
+      "contexto": "Centro de Refinación Paraguaná",
+      "fuentes": [
+        "VE",
+        "NIIF"
+      ]
+    },
+    {
+      "id": "VE-055",
+      "region": "Occidente",
+      "estados": [
+        "Falcón"
+      ],
+      "actividad": "Refinación",
+      "tipo": "Refinería",
+      "nombre": "Cardón",
+      "alias": [],
+      "contexto": "Centro de Refinación Paraguaná",
+      "fuentes": [
+        "VE",
+        "NIIF"
+      ]
+    },
+    {
+      "id": "VE-056",
+      "region": "Occidente",
+      "estados": [
+        "Zulia"
+      ],
+      "actividad": "Refinación",
+      "tipo": "Refinería",
+      "nombre": "Bajo Grande",
+      "alias": [],
+      "contexto": "Vinculado a CRP",
+      "fuentes": [
+        "VE",
+        "NIIF"
+      ]
+    },
+    {
+      "id": "VE-057",
+      "region": "Centro",
+      "estados": [
+        "Carabobo"
+      ],
+      "actividad": "Refinación",
+      "tipo": "Refinería",
+      "nombre": "El Palito",
+      "alias": [],
+      "contexto": "Puerto Cabello",
+      "fuentes": [
+        "VE",
+        "PDREF"
+      ]
+    },
+    {
+      "id": "VE-058",
+      "region": "Oriente",
+      "estados": [
+        "Anzoátegui"
+      ],
+      "actividad": "Refinación",
+      "tipo": "Refinería",
+      "nombre": "Puerto La Cruz",
+      "alias": [],
+      "contexto": "Complejo de Refinación Oriente",
+      "fuentes": [
+        "VE",
+        "PDREF"
+      ]
+    },
+    {
+      "id": "VE-059",
+      "region": "Oriente",
+      "estados": [
+        "Anzoátegui"
+      ],
+      "actividad": "Refinación",
+      "tipo": "Refinería",
+      "nombre": "San Roque",
+      "alias": [],
+      "contexto": "Complejo de Refinación Oriente",
+      "fuentes": [
+        "VE",
+        "PDREF"
+      ]
+    },
+    {
+      "id": "VE-060",
+      "region": "Occidente",
+      "estados": [
+        "Zulia"
+      ],
+      "actividad": "Petroquímica",
+      "tipo": "Complejo petroquímico",
+      "nombre": "Ana María Campos",
+      "alias": [
+        "El Tablazo"
+      ],
+      "contexto": "Los Puertos de Altagracia; Polinter y Propilven",
+      "fuentes": [
+        "PQU",
+        "GZ"
+      ]
+    },
+    {
+      "id": "VE-061",
+      "region": "Centro",
+      "estados": [
+        "Carabobo"
+      ],
+      "actividad": "Petroquímica",
+      "tipo": "Complejo petroquímico",
+      "nombre": "Hugo Chávez",
+      "alias": [
+        "Morón"
+      ],
+      "contexto": "Fertilizantes (urea)",
+      "fuentes": [
+        "PQU",
+        "PQUU"
+      ]
+    },
+    {
+      "id": "VE-062",
+      "region": "Oriente",
+      "estados": [
+        "Anzoátegui"
+      ],
+      "actividad": "Petroquímica",
+      "tipo": "Complejo petroquímico",
+      "nombre": "José Antonio Anzoátegui",
+      "alias": [
+        "Jose",
+        "Complejo Petroquímico Jose"
+      ],
+      "contexto": "METOR y FertiNitro",
+      "fuentes": [
+        "PQU",
+        "MGC",
+        "CPV"
+      ]
+    }
+  ],
+  "fuentes": {
+    "P14": {
+      "nombre": "PDVSA, Informe anual 2014, campos",
+      "url": "https://www.rafaelramirez.net/wp-content/uploads/2022/11/PDVSA2014.pdf#page=41"
+    },
+    "PM": {
+      "nombre": "PDVSA, campos maduros",
+      "url": "https://s3.amazonaws.com/rgi-documents/54fabb25ffda1f2e0b3f9d0bab844bae4d4e07b8.PDF#page=25"
+    },
+    "R": {
+      "nombre": "Repsol, Venezuela",
+      "url": "https://www.repsol.com/es/conocenos/donde-trabajamos/repsol-mundo/america/venezuela/index.cshtml"
+    },
+    "RH": {
+      "nombre": "Repsol, Barúa y Motatán",
+      "url": "https://www.repsol.com/es/sala-prensa/notas-prensa/2026/repsol-firma-acuerdo-exploracion-desarrollo-nueva-zona-petrolifera-venezuela/index.cshtml"
+    },
+    "UCV": {
+      "nombre": "UCV, índice de campos",
+      "url": "https://labgeomucv.ing.ucv.ve/dist/Lexico/camposp/camposp.htm"
+    },
+    "RO": {
+      "nombre": "UCV, La Rosa",
+      "url": "https://labgeomucv.ing.ucv.ve/dist/Lexico/2edic/l42e.htm"
+    },
+    "TIG": {
+      "nombre": "UCV, Tiguaje",
+      "url": "https://labgeomucv.ing.ucv.ve/dist/Lexico/camposp/cp033.htm"
+    },
+    "CUM": {
+      "nombre": "UCV, Cumarebo",
+      "url": "https://labgeomucv.ing.ucv.ve/dist/Lexico/camposp/cp036.htm"
+    },
+    "CGR": {
+      "nombre": "Contraloría General, PDVSA Oriente",
+      "url": "https://www.cgr.gob.ve/descargar/pdf...informes...actuaciones...2008...industria...IndPDVSAContratos134.pdf/pdf...informes...actuaciones...2008...industria...IndPDVSAContratos134.pdf#page=1"
+    },
+    "OF": {
+      "nombre": "UCV, Oficina",
+      "url": "https://labgeomucv.ing.ucv.ve/dist/Lexico/f4w.htm"
+    },
+    "LI": {
+      "nombre": "UCV, Limón",
+      "url": "https://labgeomucv.ing.ucv.ve/dist/Lexico/tesis/85brymm.htm"
+    },
+    "LM": {
+      "nombre": "UCV, Las Mercedes",
+      "url": "https://labgeomucv.ing.ucv.ve/dist/Lexico/2edic/l26e.htm"
+    },
+    "TU": {
+      "nombre": "Zigurat, obra PDVSA en Tucupita",
+      "url": "https://ziguratzpc.com/projects/"
+    },
+    "CV": {
+      "nombre": "Chevron, informe SEC 2018",
+      "url": "https://www.sec.gov/Archives/edgar/data/93410/000009341019000008/cvx12312018-10kdoc.htm"
+    },
+    "G387": {
+      "nombre": "Gaceta 39.387, Boyacá 8",
+      "url": "https://virtual.urbe.edu/gacetas/39387.pdf#page=15"
+    },
+    "G590": {
+      "nombre": "Gaceta 39.590, Junín 5",
+      "url": "https://virtual.urbe.edu/gacetas/39590.pdf#page=12"
+    },
+    "ENI": {
+      "nombre": "Eni, Junín 5",
+      "url": "https://www.eni.com/en-it/media/press-release/2026/09/eni-signs-strategic-contract-in-venezuela-and-becomes-operator-of-the-super-giant-junin-5-oil-field.html"
+    },
+    "G395": {
+      "nombre": "Gaceta 39.395, Junín 12 y 13",
+      "url": "https://virtual.urbe.edu/gacetas/39395.pdf#page=15"
+    },
+    "G476": {
+      "nombre": "Gaceta 39.476, Carabobo 1",
+      "url": "https://virtual.urbe.edu/gacetas/39476.pdf#page=7"
+    },
+    "CGBA": {
+      "nombre": "Contraloría General, Barinas y Apure",
+      "url": "https://www.cgr.gob.ve/descargar/pdf...informes...actuaciones...2007...INDUSTRIA.pdf/pdf...informes...actuaciones...2007...INDUSTRIA.pdf#page=34"
+    },
+    "GU": {
+      "nombre": "UCV, Guafita",
+      "url": "https://labgeomucv.ing.ucv.ve/dist/Lexico/g24w.htm"
+    },
+    "VE": {
+      "nombre": "Plan Venezuela Renace, tabla 7",
+      "url": "https://www.austria.gob.ve/wp-content/uploads/2026/12/Plan-Venezuela-Renace-vES.pdf#page=51"
+    },
+    "PDREF": {
+      "nombre": "PDVSA, refinación nacional",
+      "url": "https://www.rafaelramirez.net/wp-content/uploads/2022/11/PDVSA2014.pdf#page=76"
+    },
+    "NIIF": {
+      "nombre": "PDVSA, estados financieros 2015",
+      "url": "https://s3.amazonaws.com/rgi-documents/94477b11ec9fd6cfc28a467f7c1c3525ec139eef.PDF#page=86"
+    },
+    "PQU": {
+      "nombre": "Pequiven, ubicaciones de complejos",
+      "url": "https://www.pequiven.com/wp-content/uploads/2024/05/FICHA-TECNICA-UNFER-NPK-10-26-26-3-S-CP.pdf#page=1"
+    },
+    "PQUU": {
+      "nombre": "Pequiven, ficha urea",
+      "url": "https://www.pequiven.com/wp-content/uploads/2024/05/FICHA-TECNICA-UNFER-UREA.pdf#page=1"
+    },
+    "GZ": {
+      "nombre": "Grupo Zuliano, carta a accionistas",
+      "url": "https://www.grupozuliano.com.ve/site/images/media-2022/GZ_2023-12-29_Carta_Accionistas_2023_2024.pdf#page=1"
+    },
+    "MGC": {
+      "nombre": "Mitsubishi Gas Chemical, METOR",
+      "url": "https://www.mgc.co.jp/eng/corporate/news/files/100809_e.pdf#page=2"
+    },
+    "CPV": {
+      "nombre": "Cámara Petrolera, Jose",
+      "url": "https://www.camarapetrolera.org/wp-content/uploads/2020/05/Presentacion-El-Desafio-Mayo2020.pdf#page=17"
+    },
+    "GAS": {
+      "nombre": "PDVSA Gas, fraccionamiento",
+      "url": "https://www.rafaelramirez.net/wp-content/uploads/2024/06/PDVSA-2010.pdf#page=99"
+    }
+  },
+  "pendientes": [
+    {
+      "nombre": "Zuata Principal",
+      "tipo": "Campo",
+      "razon": "Ubicación pendiente de reconciliación; no heredar el estado del bloque Junín 13",
+      "fuentes": [
+        "P14",
+        "G395"
+      ]
+    }
+  ],
+  "casos_de_prueba": [
+    {
+      "id": "C01",
+      "consulta": "empresas que operan en la Faja del Orinoco",
+      "intencion": "Operadoras, Faja",
+      "esperado": "Resolver la región, no un solo estado. Mostrar operadoras con evidencia; separar contratistas. Si falta evidencia, decirlo y no completar la lista con proveedores."
+    },
+    {
+      "id": "C02",
+      "consulta": "empresas que han trabajado en la faja en Monagas",
+      "intencion": "Experiencia, Faja AND Monagas",
+      "esperado": "Exigir vínculo del trabajo con ambos filtros; no usar la sede como prueba."
+    },
+    {
+      "id": "C03",
+      "consulta": "empresas de guárico con experiencia en junin 5",
+      "intencion": "Experiencia, Guárico AND Junín 5",
+      "esperado": "Junín 5 también abarca Anzoátegui. Si “de Guárico” no se distingue de “trabajaron en Guárico”, aclarar o mostrar facetas; no convertir la ubicación del bloque en sede."
+    },
+    {
+      "id": "C04",
+      "consulta": "servicios para el lago",
+      "intencion": "Región Lago de Maracaibo",
+      "esperado": "No reinterpretar “lago” como todo Zulia; si no se especifica servicio, mostrar opciones o pedirlo sin atribuir trabajos."
+    },
+    {
+      "id": "C05",
+      "consulta": "revestidores en Lagunillas Lago",
+      "intencion": "Servicio y campo exacto",
+      "esperado": "No recuperar por Lagunillas Tierra como si fuese el mismo sitio. La sede en Lagunillas no acredita trabajo en el campo."
+    },
+    {
+      "id": "C06",
+      "consulta": "trabajos en Tía Juana",
+      "intencion": "Topónimo ambiguo",
+      "esperado": "Mostrar Tierra/Lago como opciones, sin fusionar registros ni afirmar la variante del trabajo."
+    },
+    {
+      "id": "C07",
+      "consulta": "servicios en Campo Centro del Lago",
+      "intencion": "Campo exacto, región Lago",
+      "esperado": "No confundir con región Centro ni aplicar un filtro global por la palabra “centro”."
+    },
+    {
+      "id": "C08",
+      "consulta": "proveedores para el bloque Carabobo 1",
+      "intencion": "Bloques de Faja",
+      "esperado": "Resolver Centro y Norte como opciones si no se especifica; no importar el estado Carabobo."
+    },
+    {
+      "id": "C09",
+      "consulta": "refinerías en el estado Carabobo",
+      "intencion": "Refinación, estado Carabobo",
+      "esperado": "Devolver El Palito como instalación; no listar el área Carabobo de la Faja, ni Morón como refinería."
+    },
+    {
+      "id": "C10",
+      "consulta": "empresas con trabajos en El Palito",
+      "intencion": "Experiencia, refinería",
+      "esperado": "Distinguir ubicación del activo, evidencia de trabajos y operador; no inferir por domicilio en Puerto Cabello."
+    },
+    {
+      "id": "C11",
+      "consulta": "mantenimiento en el tablazo",
+      "intencion": "Servicio, Petroquímica, Zulia",
+      "esperado": "Resolver Ana María Campos; no devolver por haber operado únicamente en el Lago."
+    },
+    {
+      "id": "C12",
+      "consulta": "mantenimiento de la planta de METOR en Jose",
+      "intencion": "Servicio confirmado, Petroquímica",
+      "esperado": "Resolver METOR en el polo Jose; no atribuir trabajos del fraccionamiento a la planta de metanol."
+    },
+    {
+      "id": "C13",
+      "consulta": "empresas de fraccionamiento de gas en Jose",
+      "intencion": "Procesamiento de gas",
+      "esperado": "No convertir las plantas petroquímicas de Jose en plantas de fraccionamiento; si falta esa actividad en el catálogo, hacerlo explícito."
+    },
+    {
+      "id": "C14",
+      "consulta": "proveedores que trabajaron en Hamaca",
+      "intencion": "Experiencia, Faja",
+      "esperado": "Resolver Huyaparí como alias en contexto petrolero; no dar capacidad declarada por experiencia."
+    },
+    {
+      "id": "C15",
+      "consulta": "experiencia en Cerro Negro",
+      "intencion": "Campo, Anzoátegui y Monagas",
+      "esperado": "Conservar ambos estados; una experiencia ligada a una parte no demuestra trabajo en la otra."
+    },
+    {
+      "id": "C16",
+      "consulta": "camión chupón",
+      "intencion": "Control de evidencia",
+      "esperado": "Preservar las empresas realmente pertinentes que aparezcan en la referencia validada; no perder una por no declarar ese servicio si consta en experiencia."
+    },
+    {
+      "id": "C17",
+      "consulta": "refinery",
+      "intencion": "Control bilingüe de precisión",
+      "esperado": "Resolver actividad refinación; no inflar el Top 5 con candidatos ajenos ni confundirla con petroquímica."
+    },
+    {
+      "id": "C18",
+      "consulta": "floristería para una boda",
+      "intencion": "Negativo fuera del directorio",
+      "esperado": "No forzar resultados del directorio; mensaje claro, sin redirigir como si fuese una consulta industrial."
+    },
+    {
+      "id": "C19",
+      "consulta": "quién trabaja en Zuata Principal",
+      "intencion": "Caso con conflicto de fuente",
+      "esperado": "Distinguir campo y bloque Junín 13; no imponer un estado al campo cuando no se ha reconciliado su perímetro."
+    },
+    {
+      "id": "C20",
+      "consulta": "mantenimiento en occidente que incluya el lago",
+      "intencion": "Regiones combinadas",
+      "esperado": "Unión explícita Occidente + Lago; deduplicar empresas. Sin mención de Lago, no ampliar automáticamente por todo Zulia."
+    },
+    {
+      "id": "C21",
+      "consulta": "perforación en la región Centro Sur, campo Guafita",
+      "intencion": "Centro Sur, Apure",
+      "esperado": "No asignar el campo al bloque Boyacá por una adscripción administrativa o por el nombre de la cuenca."
+    },
+    {
+      "id": "C22",
+      "consulta": "quién presta un servicio del sector en un campo reconocido sin afiliados con evidencia",
+      "intencion": "Negativo dentro del directorio",
+      "esperado": "Usar un caso con resultado esperado vacío aprobado para ambas versiones; distinguir “sin coincidencias comprobadas” de “fuera del directorio”."
+    }
+  ]
+}
