@@ -1,9 +1,9 @@
 // TASK-0041: rutas del configurador del buscador (perfil de prueba de CIRA).
 //
 //   GET  /cira-config/reglas       Bearer MCP_TOKEN (n8n, CIRA Test): reglas del agente aprobadas, en texto.
-//   GET  /cira-config/inventario   Bearer EMBED_TOKEN (panel de Laravel): fuentes con su peso por omisión, registros y
+//   GET  /cira-config/inventario   Bearer CIRA_CONFIG_TOKEN o EMBED_TOKEN (panel de Laravel): fuentes con su peso por omisión, registros y
 //                                  regiones del mapa vigente (para la IA del chat y para validar propuestas).
-//   POST /cira-config/vista-previa Bearer EMBED_TOKEN (panel de Laravel): corre consultas de prueba con la configuración
+//   POST /cira-config/vista-previa Bearer CIRA_CONFIG_TOKEN o EMBED_TOKEN (panel de Laravel): corre consultas de prueba con la configuración
 //                                  vigente y con un borrador, y devuelve qué empresas entran y salen.
 //
 // Solo leen: nada de aquí escribe en la base de datos.
@@ -15,7 +15,9 @@ import { cargarConfig, configDeBorrador, textoReglas, FUENTES, type ConfigBusque
 import { LIST_WEIGHTS } from './hybrid-search';
 import { ESTADOS_VENEZUELA } from './lugares/lugares.ts';
 
-const autorizado = (request: Request, token: string) => !!token && (request.headers.get('Authorization') ?? '') === `Bearer ${token}`;
+const autorizado = (request: Request, token: string | undefined) => !!token && (request.headers.get('Authorization') ?? '') === `Bearer ${token}`;
+// El panel usa un token propio del configurador; también se acepta el de /embed para no depender de uno solo.
+const panelAutorizado = (request: Request, env: Env) => autorizado(request, env.CIRA_CONFIG_TOKEN) || autorizado(request, env.EMBED_TOKEN);
 const noAutorizado = () => Response.json({ error: 'unauthorized' }, { status: 401 });
 
 export async function handleReglas(request: Request, env: Env): Promise<Response> {
@@ -30,7 +32,7 @@ export async function handleReglas(request: Request, env: Env): Promise<Response
 }
 
 export async function handleInventario(request: Request, env: Env): Promise<Response> {
-	if (!autorizado(request, env.EMBED_TOKEN)) return noAutorizado();
+	if (!panelAutorizado(request, env)) return noAutorizado();
 	const sql = getSql(env);
 	try {
 		const config = await cargarConfig(sql, { sinCache: true });
@@ -105,7 +107,7 @@ async function correr(env: Env, consulta: z.infer<typeof CONSULTA>, config?: Con
 }
 
 export async function handleVistaPrevia(request: Request, env: Env): Promise<Response> {
-	if (!autorizado(request, env.EMBED_TOKEN)) return noAutorizado();
+	if (!panelAutorizado(request, env)) return noAutorizado();
 	let pedido: z.infer<typeof PEDIDO>;
 	try {
 		pedido = PEDIDO.parse(await request.json());

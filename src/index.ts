@@ -32,6 +32,8 @@ export interface Env {
 	AI: Ai;
 	HYPERDRIVE: Hyperdrive;
 	EMBED_TOKEN: string;
+	// TASK-0041: token propio del configurador del buscador (panel de Laravel → /cira-config/inventario y vista-previa).
+	CIRA_CONFIG_TOKEN?: string;
 	MCP_TOKEN: string;
 	OPENAI_API_KEY: string;
 	// Fase 23B: token propio, independiente de MCP_TOKEN/EMBED_TOKEN - protege /debug-search, un
