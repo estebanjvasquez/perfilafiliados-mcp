@@ -466,12 +466,16 @@ export function registerEmpresaTools(server: McpServer, env: Env): void {
 				],
 			});
 			/** Cada fila con evidencia en el lugar lleva la frase de la experiencia que lo prueba. */
-			const conEvidencia = <T extends { id: number | string }>(rows: T[], plan: PlanLugar | null, respaldo = false) =>
+			// Región: sin trabajos documentados pero con sede en uno de sus estados, la fila lleva lugar_sede (la sede no prueba
+			// trabajo allí; la interfaz lo dice).
+			const conEvidencia = <T extends { id: number | string; state_name?: string | null }>(rows: T[], plan: PlanLugar | null, respaldo = false) =>
 				!plan?.evidencia || respaldo
 					? rows
 					: rows.map((r) => {
 							const ev = plan.evidencia!.get(String(r.id));
-							return ev ? { ...r, lugar_evidencia: ev } : r;
+							if (ev) return { ...r, lugar_evidencia: ev };
+							const estado = plan.sedeEn?.(r) ?? null;
+							return estado ? { ...r, lugar_sede: { estado, region: plan.sedeRegion!.region } } : r;
 						});
 
 			/**
@@ -490,12 +494,12 @@ export function registerEmpresaTools(server: McpServer, env: Env): void {
 				)`;
 				const [{ total }] = await sql<{ total: number }[]>`select count(*)::int as total from empresas e where e.status_id = 1 and ${delSector}`;
 				const base = { rol: 'operadoras' as const, operadoras_directorio: total };
-				const fila = (r: EmpresaSearchRow, seccion: 'operadoras' | 'contratistas', ev: EvidenciaEmpresa | undefined) => ({
+				const fila = (r: EmpresaSearchRow, seccion: 'operadoras' | 'operadoras_sede' | 'contratistas', ev: EvidenciaEmpresa | undefined) => ({
 					...r,
 					seccion,
-					grupo: seccion === 'operadoras' ? ('capacidad' as const) : ('experiencia' as const),
+					grupo: seccion === 'contratistas' ? ('experiencia' as const) : ('capacidad' as const),
 					match_type: 'exact' as const,
-					matched_via: seccion === 'operadoras' ? 'sector: OPERADORES' : 'experiencia en el lugar',
+					matched_via: seccion === 'contratistas' ? 'experiencia en el lugar' : seccion === 'operadoras_sede' ? 'sector: OPERADORES · sede en la región' : 'sector: OPERADORES',
 					match_level: 'declarado',
 					capacidad: null,
 					capacidades: [],
@@ -505,27 +509,36 @@ export function registerEmpresaTools(server: McpServer, env: Env): void {
 				});
 				const extra = structuredFilters();
 				if (plan.evidencia && plan.ids) {
-					if (plan.ids.length === 0) return { filas: [], meta: { ...base, operadoras_verificadas: 0, contratistas_total: 0, respaldo: false } };
-					const where = [sql`e.status_id = 1`, sql`e.id in ${sql(plan.ids)}`, ...extra].reduce((a, c) => sql`${a} and ${c}`);
+					const ev = plan.evidencia;
+					const ids = plan.ids;
+					const porEvidencia = ids.length ? [sql`e.status_id = 1`, sql`e.id in ${sql(ids)}`, ...extra].reduce((a, c) => sql`${a} and ${c}`) : null;
+					// Operadoras del sector (todas: son pocas) para cruzar con la evidencia y con la sede en los estados de la región.
+					const whereOps = [sql`e.status_id = 1`, delSector, ...extra].reduce((a, c) => sql`${a} and ${c}`);
 					const [rows, ops] = await Promise.all([
-						sql<EmpresaSearchRow[]>`${empresaSelectAndJoins(sql)} where ${where}`,
-						sql<{ id: number }[]>`select e.id from empresas e where e.status_id = 1 and e.id in ${sql(plan.ids)} and ${delSector}`,
+						porEvidencia ? sql<EmpresaSearchRow[]>`${empresaSelectAndJoins(sql)} where ${porEvidencia}` : Promise.resolve([] as EmpresaSearchRow[]),
+						sql<EmpresaSearchRow[]>`${empresaSelectAndJoins(sql)} where ${whereOps} order by e.name`,
 					]);
 					const esOp = new Set(ops.map((o) => String(o.id)));
-					const ev = plan.evidencia;
 					const RANGO = { exacto: 3, region: 2, sin_precisar: 1 } as const;
 					const orden = (a: EmpresaSearchRow, b: EmpresaSearchRow) => {
 						const x = ev.get(String(a.id))!, y = ev.get(String(b.id))!;
 						return Number(y.especifico) - Number(x.especifico) || RANGO[y.nivel] - RANGO[x.nivel] || y.experiencias - x.experiencias || a.name.localeCompare(b.name);
 					};
+					// 1. Verificadas: sector Operadores + experiencia que describe la operación de un campo o bloque del lugar.
 					const verificadas = rows.filter((r) => esOp.has(String(r.id)) && ev.get(String(r.id))!.opera).sort(orden);
-					const contratistas = rows.filter((r) => !verificadas.includes(r)).sort(orden);
+					const idsVer = new Set(verificadas.map((r) => String(r.id)));
+					// 2. Con sede en los estados de la región (decisión del propietario, 2026-12-18): no prueba que operen allí.
+					const enSede = plan.sedeEn ? ops.filter((r) => !idsVer.has(String(r.id)) && plan.sedeEn!(r)) : [];
+					const idsSede = new Set(enSede.map((r) => String(r.id)));
+					// 3. Contratistas: el resto de las empresas con trabajos documentados en el lugar.
+					const contratistas = rows.filter((r) => !idsVer.has(String(r.id)) && !idsSede.has(String(r.id))).sort(orden);
 					return {
 						filas: [
 							...verificadas.map((r) => fila(r, 'operadoras', ev.get(String(r.id)))),
+							...enSede.map((r) => ({ ...fila(r, 'operadoras_sede', ev.get(String(r.id))), lugar_sede: { estado: plan.sedeEn!(r), region: plan.sedeRegion!.region } })),
 							...contratistas.slice(0, EXPERIENCE_GROUP_LIMIT).map((r) => fila(r, 'contratistas', ev.get(String(r.id)))),
 						],
-						meta: { ...base, operadoras_verificadas: verificadas.length, contratistas_total: contratistas.length, respaldo: false },
+						meta: { ...base, operadoras_verificadas: verificadas.length, operadoras_sede_region: enSede.length, contratistas_total: contratistas.length, respaldo: false },
 					};
 				}
 				// Estado o ciudad: operadoras del sector con sede allí; si no hay, las de todo el país.
@@ -567,8 +580,13 @@ export function registerEmpresaTools(server: McpServer, env: Env): void {
 					const plan = planP ? await planP : null;
 					const conditions = [sql`e.status_id = 1`, ...structuredFilters()];
 					if (plan?.ids) {
-						if (plan.ids.length === 0) return responder([], plan);
-						conditions.push(sql`e.id in ${sql(plan.ids)}`);
+						// Región: trabajos documentados O sede en uno de sus estados (decisión del propietario, 2026-12-18).
+						const porSede = plan.sedeRegion?.estados.length
+							? plan.sedeRegion.estados.map((s) => sql`unaccent(st.state_name) ilike ${'%' + s + '%'}`).reduce((a, c) => sql`${a} or ${c}`)
+							: null;
+						if (plan.ids.length === 0 && !porSede) return responder([], plan);
+						const porEvidencia = plan.ids.length ? sql`e.id in ${sql(plan.ids)}` : null;
+						conditions.push(porEvidencia && porSede ? sql`(${porEvidencia} or ${porSede})` : porEvidencia ? porEvidencia : sql`(${porSede!})`);
 					}
 					const sede = plan && !plan.ids ? plan.sede : null;
 					if (sede?.estados.length) {
@@ -605,15 +623,21 @@ export function registerEmpresaTools(server: McpServer, env: Env): void {
 					// TASK-0040: con lugar probado por experiencias, primero la evidencia exacta y la más repetida.
 					const ev = plan?.evidencia ?? null;
 					const RANGO = { exacto: 3, region: 2, sin_precisar: 1 } as const;
+					// Primero los trabajos documentados (exactos y repetidos), después las empresas solo con sede en la región.
 					const ordered = ev
 						? [...rows].sort((a, b) => {
-								const x = ev.get(String(a.id))!, y = ev.get(String(b.id))!;
+								const x = ev.get(String(a.id)), y = ev.get(String(b.id));
+								if (!x || !y) return Number(!!y) - Number(!!x) || a.name.localeCompare(b.name);
 								return RANGO[y.nivel] - RANGO[x.nivel] || y.experiencias - x.experiencias || a.name.localeCompare(b.name);
 							})
 						: rows;
 					const tagged = ordered.map((r, i) => {
 						const e = ev?.get(String(r.id));
+						const estadoSede = !e && plan?.sedeEn ? plan.sedeEn(r) : null;
 						return {
+							...(estadoSede
+								? { grupo: 'experiencia' as const, match_level: 'adicional', capacidad: null, capacidades: [], experiencias_relacionadas: [], nota_experiencia: null, lugar_sede: { estado: estadoSede, region: plan!.sedeRegion!.region } }
+								: {}),
 							...r,
 							match_type: 'exact' as const,
 							matched_via: matchedVia,

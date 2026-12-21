@@ -2,7 +2,7 @@
 // cobertura y comprueba que el prefiltro de SQL (frasesObjetivo) no deja fuera ninguna evidencia.
 // Uso: node scripts/probar-filtro-lugar.mjs [experiencias.json]
 import fs from 'node:fs';
-import { clasificarLugar, evidenciaPorEmpresa, fragmentoDe, clienteDe, pruebaOperacion, esConsultaOperadoras } from '../src/lugares/filtro-lugar.ts';
+import { clasificarLugar, evidenciaPorEmpresa, fragmentoDe, clienteDe, pruebaOperacion, esConsultaOperadoras, planificarLugar } from '../src/lugares/filtro-lugar.ts';
 import { frasesObjetivo, normalizar } from '../src/lugares/lugares.ts';
 
 let fallos = 0, total = 0;
@@ -53,6 +53,20 @@ const evm = evidenciaPorEmpresa([{ id: 9, empresa_id: 50, descripcion: 'Faja Pet
 prueba('mención concreta antes que «Faja»', evm?.especifico === true && evm?.mencion === 'Petrocedeño' && evm?.cliente === 'Petrocedeño', evm);
 const evg = evidenciaPorEmpresa([{ id: 8, empresa_id: 51, descripcion: 'Servicios en la Faja' }], clasificarLugar('la faja').objetivos, []).get('51');
 prueba('solo «Faja»: no específica', evg?.especifico === false && evg?.opera === false, evg);
+
+// ── Región: también la sede en los estados de sus campos (decisión del propietario, 2026-12-18) ──
+const sqlFalso = async () => [];
+const plan = (q) => planificarLugar(sqlFalso, q);
+const faja = await plan('la faja');
+prueba('Faja: sede en Monagas cuenta', faja.sedeEn({ state_name: 'MONAGAS' }) === 'Monagas' && faja.acepta({ id: 1, state_name: 'Anzoátegui' }));
+prueba('Faja: sede en Zulia no', faja.sedeEn({ state_name: 'ZULIA' }) === null && !faja.acepta({ id: 1, state_name: 'Zulia' }));
+prueba('Faja: estados_sede en la meta', JSON.stringify(faja.meta.estados_sede.slice().sort()) === JSON.stringify(['Anzoátegui', 'Guárico', 'Monagas']), faja.meta.estados_sede);
+prueba('Occidente: Zulia, Trujillo, Falcón', (await plan('occidente')).sedeEn({ state_name: 'FALCON' }) === 'Falcón');
+prueba('Oriente: Sucre', (await plan('oriente')).sedeEn({ state_name: 'Sucre' }) === 'Sucre');
+prueba('Centro Sur: Barinas', (await plan('centro sur')).sedeEn({ state_name: 'BARINAS' }) === 'Barinas');
+prueba('Lago: la sede en Zulia NO cuenta (C04, C20)', (await plan('el lago')).sedeRegion === null && !(await plan('el lago')).acepta({ id: 1, state_name: 'Zulia' }));
+prueba('Faja en Monagas: solo Monagas', (await plan('la faja en monagas')).sedeEn({ state_name: 'Anzoátegui' }) === null && (await plan('la faja en monagas')).sedeEn({ state_name: 'Monagas' }) === 'Monagas');
+prueba('campo El Furrial: la sede no cuenta (C05, C10)', (await plan('el furrial')).sedeRegion === null);
 
 const archivo = process.argv[2];
 if (archivo) {
