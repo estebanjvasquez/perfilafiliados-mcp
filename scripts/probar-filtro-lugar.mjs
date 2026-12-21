@@ -64,7 +64,10 @@ prueba('Faja: estados_sede en la meta', JSON.stringify(faja.meta.estados_sede.sl
 prueba('Occidente: Zulia, Trujillo, Falcón', (await plan('occidente')).sedeEn({ state_name: 'FALCON' }) === 'Falcón');
 prueba('Oriente: Sucre', (await plan('oriente')).sedeEn({ state_name: 'Sucre' }) === 'Sucre');
 prueba('Centro Sur: Barinas', (await plan('centro sur')).sedeEn({ state_name: 'BARINAS' }) === 'Barinas');
-prueba('Lago: la sede en Zulia NO cuenta (C04, C20)', (await plan('el lago')).sedeRegion === null && !(await plan('el lago')).acepta({ id: 1, state_name: 'Zulia' }));
+const lago = await plan('el lago');
+prueba('Lago: la sede en Zulia cuenta aparte (decisión 2026-12-21)', lago.sedeEn({ state_name: 'ZULIA' }) === 'Zulia' && lago.acepta({ id: 1, state_name: 'Zulia' }) && JSON.stringify(lago.meta.estados_sede) === JSON.stringify(['Zulia']), lago.meta.estados_sede);
+prueba('Lago: la sede en Falcón no', lago.sedeEn({ state_name: 'FALCON' }) === null);
+prueba('Tía Juana (grupo): la sede en Zulia no cuenta (C05)', (await plan('tia juana')).sedeRegion === null);
 prueba('Faja en Monagas: solo Monagas', (await plan('la faja en monagas')).sedeEn({ state_name: 'Anzoátegui' }) === null && (await plan('la faja en monagas')).sedeEn({ state_name: 'Monagas' }) === 'Monagas');
 prueba('campo El Furrial: la sede no cuenta (C05, C10)', (await plan('el furrial')).sedeRegion === null);
 

@@ -91,8 +91,6 @@ export interface PlanLugar {
 }
 
 const BUSCAN = new Set(['registro', 'region', 'grupo', 'area_faja']);
-/** Regiones cuya sede NO cuenta: el Lago de Maracaibo no es todo Zulia (casos C04 y C20 del catálogo del propietario). */
-const REGION_SIN_SEDE = new Set(['region:Lago']);
 const RANGO: Record<Nivel, number> = { exacto: 3, region: 2, sin_precisar: 1 };
 /** Palabras de relleno que el agente puede dejar en `lugar` («en la zona de Maracaibo»). */
 const RELLENO = new Set(['en', 'el', 'la', 'los', 'las', 'de', 'del', 'zona', 'area', 'region', 'sector', 'ciudad', 'estado', 'edo', 'por', 'para']);
@@ -262,8 +260,9 @@ export async function planificarLugar(sql: Sql, texto: string): Promise<PlanLuga
 	const evidencia = evidenciaPorEmpresa(filas, objetivos, estados);
 	meta.empresas_con_evidencia = evidencia.size;
 	// Región: también la sede en los estados de sus campos (decisión del propietario, 2026-12-18). Con un estado explícito
-	// («la Faja en Monagas») solo ese estado. El Lago queda fuera: su catálogo pide no leerlo como todo Zulia (C04, C20).
-	const regiones = objetivos.filter((o) => o.tipo === 'region' && !REGION_SIN_SEDE.has(o.id));
+	// («la Faja en Monagas») solo ese estado. El Lago también suma la sede en Zulia (decisión del propietario, 2026-12-21,
+	// sobre los casos C04 y C20 del catálogo); igual que en las demás regiones, va aparte y no cuenta como trabajo allí.
+	const regiones = objetivos.filter((o) => o.tipo === 'region');
 	const nombres = [...new Set(regiones.flatMap((o) => o.estados))].filter((e) => !estados.length || estados.includes(normalizar(e).trim()));
 	const sedeRegion = nombres.length ? { estados: nombres.map((e) => normalizar(e).trim()), nombres, region: regiones.map((o) => o.nombre).join(' y ') } : null;
 	const sedeEn = (row: { state_name?: string | null }) => {
