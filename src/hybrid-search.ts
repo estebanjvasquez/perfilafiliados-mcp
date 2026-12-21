@@ -2,6 +2,7 @@ import type { Env } from './index';
 import { getSql } from './db';
 import { extractEmbeddingVectors } from './taxonomy-tools';
 import { resolveCanonicalQueryWithSql, loadSettings, flagEnabled, weightOf, type CanonicalSearchContext } from './canonical-expansion';
+import { categoriasDe, type ConfigBusqueda, type Fuente } from './config-busqueda';
 
 /**
  * Fase MCP-7 (Fase A, ver docs/taxonomia/plan_mcp_cira.md de PerfilAfiliadosCPV): reemplaza el
@@ -182,6 +183,8 @@ export type Evidence = {
  */
 export type PhraseOptions = {
 	grupos?: boolean;
+	/** TASK-0041: configuración del perfil de prueba (fuentes apagadas, pesos, vocabulario). null/ausente: la de siempre. */
+	config?: ConfigBusqueda | null;
 	/**
 	 * TASK-0029: otras escrituras de la misma frase (solo cambian tildes o mayúsculas). Las listas léxicas y de texto
 	 * ya ignoran tildes, así que se calculan una vez; los embeddings sí cambian (medido: «camion chupon» encuentra
@@ -745,10 +748,14 @@ export async function computePhraseEvidence(
 	opts: PhraseOptions = {}
 ): Promise<PhraseEvidenceDetail> {
 	const timingsMs: Record<string, number> = {};
-	const vector = await embedPhrase(env, phrase);
+	// TASK-0041: una fuente apagada en el configurador no se consulta (ni suma tiempo). Sin perfil, todas encendidas.
+	const on = (f: EvidenceList) => !opts.config?.apagadas.has(f as Fuente);
+	const none = (): Promise<Evidence[]> => Promise.resolve([]);
+	const anyVector = on('service') || on('taxonomy') || on('experiencia');
+	const vector = anyVector ? await embedPhrase(env, phrase) : null;
 	// TASK-0029: con variantes de escritura, un embedding por variante (solo en el modo de dos grupos).
 	const variantVectors: [string, string][] = [];
-	if (opts.grupos && opts.variantes?.length) {
+	if (anyVector && opts.grupos && opts.variantes?.length) {
 		const extra = await Promise.all(opts.variantes.map(async (v) => [await embedPhrase(env, v), v] as const));
 		for (const [vec, v] of extra) if (vec) variantVectors.push([vec, v]);
 	}
@@ -763,15 +770,15 @@ export async function computePhraseEvidence(
 		return timed(timingsMs, label, Promise.all(pairs.map(([vec, p]) => fn(sql, vec, p))).then((ls) => interleave(ls, limit)));
 	};
 
-	const legacyRows = legacySectorServiceRows(sql, '%' + phrase + '%');
+	const legacyRows = on('structured') || on('sector_focus') ? legacySectorServiceRows(sql, '%' + phrase + '%') : Promise.resolve([] as LegacyRow[]);
 	const [structured, lexExp, lexTax, fulltext, service, taxonomy, experiencia, canonicalCtx] = await Promise.all([
-		timed(timingsMs, 'structured', legacyRows.then((legacy) => structuredList(sql, phrase, legacy))),
-		timed(timingsMs, 'lexical_experiencia', lexicalExperienciaList(sql, phrase, !!opts.grupos)),
-		timed(timingsMs, 'lexical_taxonomy', lexicalTaxonomyList(sql, phrase)),
-		timed(timingsMs, 'fulltext', fullTextList(sql, phrase)),
-		vectorList('service', vectorServiceList, SERVICE_VECTOR_LIMIT),
-		vectorList('taxonomy', vectorTaxonomyList, TAXONOMY_VECTOR_LIMIT),
-		vectorList('experiencia', vectorExperienciaList, EXPERIENCIA_VECTOR_LIMIT),
+		on('structured') ? timed(timingsMs, 'structured', legacyRows.then((legacy) => structuredList(sql, phrase, legacy))) : none(),
+		on('lexical_experiencia') ? timed(timingsMs, 'lexical_experiencia', lexicalExperienciaList(sql, phrase, !!opts.grupos)) : none(),
+		on('lexical_taxonomy') ? timed(timingsMs, 'lexical_taxonomy', lexicalTaxonomyList(sql, phrase)) : none(),
+		on('fulltext') ? timed(timingsMs, 'fulltext', fullTextList(sql, phrase)) : none(),
+		on('service') ? vectorList('service', vectorServiceList, SERVICE_VECTOR_LIMIT) : none(),
+		on('taxonomy') ? vectorList('taxonomy', vectorTaxonomyList, TAXONOMY_VECTOR_LIMIT) : none(),
+		on('experiencia') ? vectorList('experiencia', vectorExperienciaList, EXPERIENCIA_VECTOR_LIMIT) : none(),
 		timed(timingsMs, 'canonical_resolver', resolveCanonicalQueryWithSql(sql, phrase)),
 	]);
 
@@ -785,8 +792,11 @@ export async function computePhraseEvidence(
 	// nueva. Necesario acá para leer `generic_relation_penalty` (aplicado más abajo, en la fusión RRF)
 	// y para pasarle a `canonicalRelatedList` el resto de los settings de evidence layering.
 	const settings = await loadSettings(sql);
-	const canonicalDirect = await timed(timingsMs, 'canonical_cpv', canonicalCpvList(sql, canonicalCtx));
-	const canonicalRelated = await timed(timingsMs, 'canonical_related', canonicalRelatedList(sql, canonicalCtx, canonicalDirect.length, settings));
+	// TASK-0041: el vocabulario de prueba suma categorías CPV a la frase, como una relación aprobada de la taxonomía.
+	const extraCpv = categoriasDe(opts.config, phrase).filter((c) => !canonicalCtx.directCpvCodes.includes(c));
+	const ctxCpv = extraCpv.length ? { ...canonicalCtx, directCpvCodes: [...canonicalCtx.directCpvCodes, ...extraCpv] } : canonicalCtx;
+	const canonicalDirect = on('canonical_cpv') ? await timed(timingsMs, 'canonical_cpv', canonicalCpvList(sql, ctxCpv)) : [];
+	const canonicalRelated = on('canonical_related') ? await timed(timingsMs, 'canonical_related', canonicalRelatedList(sql, canonicalCtx, canonicalDirect.length, settings)) : [];
 
 	// Fase MCP-5.4 (heredado): "represas" volvía a colisionar con "REPRESENTACIONES..." la primera
 	// vez que se probó esto hoy - el tipeo de nombre corría SIEMPRE, sin las salvaguardas que esa
@@ -808,7 +818,7 @@ export async function computePhraseEvidence(
 
 	const hasConceptMatch =
 		strongCount > 0 || serviceKept.length > 0 || taxonomyKept.length > 0 || experienciaKept.length > 0;
-	const nameTypo = hasConceptMatch ? [] : await timed(timingsMs, 'name_typo', nameTypoList(sql, phrase));
+	const nameTypo = hasConceptMatch || !on('name_typo') ? [] : await timed(timingsMs, 'name_typo', nameTypoList(sql, phrase));
 
 	const namedLists: Record<EvidenceList, Evidence[]> = {
 		structured,
@@ -821,7 +831,7 @@ export async function computePhraseEvidence(
 		experiencia: experienciaKept,
 		canonical_cpv: canonicalDirect,
 		canonical_related: canonicalRelated,
-		sector_focus: sectorFocusList(await legacyRows, phrase),
+		sector_focus: on('sector_focus') ? sectorFocusList(await legacyRows, phrase) : [],
 	};
 
 	// Fase 24, Fase 2 (evidence layering, punto 9 del pedido): multiplicador GENERAL adicional sobre
@@ -859,8 +869,8 @@ export async function computePhraseEvidence(
 			fulltext: namedLists.fulltext.filter((r) => !catalogFt.has(Number(r.empresa_id))),
 		};
 		const textOnlyGate = applyTextOnlyGate(capLists);
-		const capacidad = { namedLists: capLists, ...fuseNamedLists(capLists, genericRelationPenalty) };
-		const experienciaGroup = { namedLists: expLists, ...fuseNamedLists(expLists, genericRelationPenalty) };
+		const capacidad = { namedLists: capLists, ...fuseNamedLists(capLists, genericRelationPenalty, opts.config?.pesos) };
+		const experienciaGroup = { namedLists: expLists, ...fuseNamedLists(expLists, genericRelationPenalty, opts.config?.pesos) };
 		return {
 			namedLists: capLists,
 			canonicalCtx,
@@ -875,7 +885,7 @@ export async function computePhraseEvidence(
 
 	const textOnlyGate = applyTextOnlyGate(namedLists);
 	const singleSimilarGate = applySingleSimilarGate(namedLists);
-	const { result, perEmpresaContributions } = fuseNamedLists(namedLists, genericRelationPenalty);
+	const { result, perEmpresaContributions } = fuseNamedLists(namedLists, genericRelationPenalty, opts.config?.pesos);
 
 	return { namedLists, canonicalCtx, result, perEmpresaContributions, timingsMs, textOnlyGate, singleSimilarGate };
 }
@@ -943,13 +953,16 @@ export function applySemanticOnlyGate(
 /** Fusión RRF ponderada de las listas de UNA frase (el bucle de siempre, extraído para poder fusionar los dos grupos de TASK-0029). */
 function fuseNamedLists(
 	namedLists: Record<EvidenceList, Evidence[]>,
-	genericRelationPenalty: number
+	genericRelationPenalty: number,
+	/** TASK-0041: pesos del perfil de prueba (reemplazan a LIST_WEIGHTS en las fuentes que traen). */
+	pesos?: Partial<Record<Fuente, number>>
 ): { result: Map<number, FusedEvidence>; perEmpresaContributions: Map<number, Partial<Record<EvidenceList, number>>> } {
 	const result = new Map<number, FusedEvidence>();
 	const perEmpresaContributions = new Map<number, Partial<Record<EvidenceList, number>>>();
 
 	for (const [listName, rows] of Object.entries(namedLists) as [EvidenceList, Evidence[]][]) {
-		const weight = listName === 'canonical_related' ? LIST_WEIGHTS[listName] * genericRelationPenalty : LIST_WEIGHTS[listName];
+		const base = pesos?.[listName as Fuente] ?? LIST_WEIGHTS[listName];
+		const weight = listName === 'canonical_related' ? base * genericRelationPenalty : base;
 		const seen = new Set<number>();
 		let rank = 0;
 		for (const row of rows) {

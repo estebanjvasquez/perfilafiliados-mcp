@@ -6,6 +6,7 @@ import { computePhraseEvidence, mergePhraseEvidence, rankedIds, countDirectCompa
 import { buildExplanations } from './search-explain';
 import { searchTwoGroups, EXPERIENCE_GROUP_LIMIT } from './two-groups';
 import { clasificarLugar, planificarLugar, esConsultaOperadoras, type PlanLugar, type EvidenciaEmpresa } from './lugares/filtro-lugar';
+import { cargarConfig, frasesEquivalentes, type ConfigBusqueda } from './config-busqueda';
 
 /**
  * Fase MCP-3 (ver docs/taxonomia/plan_mcp_cira.md de PerfilAfiliadosCPV): `search_empresas` y
@@ -298,6 +299,492 @@ function empresaSelectAndJoins(sql: ReturnType<typeof getSql>) {
 	`;
 }
 
+const SEARCH_INPUT = {
+		query: z.string().min(2).optional().describe('Texto libre: nombre de empresa, servicio o sector'),
+		sector: z.string().optional().describe('Nombre (parcial) de uno de los 8 sectores institucionales, ej. "construccion"'),
+		ciudad: z.string().optional().describe('Nombre (parcial) de ciudad o estado, ej. "maracaibo" o "zulia"'),
+		lugar: z
+			.string()
+			.min(2)
+			.max(120)
+			.optional()
+			.describe(
+				'TASK-0040: lugar tal como lo escribió el usuario (región, campo, bloque, refinería, complejo, estado o ' +
+					'ciudad; tolera erratas como "la fala"). Si es ambiguo devuelve las opciones sin buscar.'
+			),
+		categoria_codigo: z
+			.string()
+			.optional()
+			.describe('Código CPV (prefijo, ej. "CPV-05") de la taxonomía nueva - con datos reales desde el 15 sep 2026'),
+		tipo_oferta: z
+			.string()
+			.optional()
+			.describe('Filtra además por tipo de oferta de la categoría CPV - solo aplica junto con categoria_codigo'),
+		limit: z
+			.number()
+			.int()
+			.min(1)
+			.max(200)
+			.optional()
+			.describe(
+				'Máximo de resultados (default 20, o 150 para el nivel EXACTO cuando la coincidencia es amplia - ' +
+					'ej. un sector institucional completo puede tener 100+ empresas reales, no es ruido a recortar)'
+			),
+		queryIntent: z
+			.enum(['SECTOR', 'SERVICE', 'COMPANY', 'RIF', 'CITY', 'MIXED'])
+			.optional()
+			.describe(
+				'La clasificación de intención que ya calculaste para este mensaje (mismo valor que ponés en ' +
+					'tu JSON de salida) - úsala tal cual, no la repitas si no la tenés clara. Ayuda a la tool a no ' +
+					'confundir un término de negocio genérico con un intento de nombre de empresa.'
+			),
+		resolvedPhrases: z
+			.array(z.string())
+			.optional()
+			.describe(
+				'Solo si llamaste antes a resolve_search_intent para este mensaje: pasá acá tal cual su ' +
+					'"search_phrases" (una frase compuesta única, o varios conceptos independientes - cada uno se ' +
+					'busca por separado y se combinan los resultados). Si no llamaste a resolve_search_intent, ' +
+					'omitilo - "query" solo sigue funcionando igual que siempre.'
+			),
+		explain: z
+			.boolean()
+			.optional()
+			.describe(
+				'Uso de presentación (CIRA de pruebas): si es true, cada empresa trae además "explain" con ' +
+					'las fuentes que la encontraron (nombre, servicio, sector, experiencia, taxonomía CPV, texto ' +
+					'del perfil...), el aporte de cada una y el puntaje con el que quedó ordenada. No cambia el ' +
+					'orden, el corte ni los resultados.'
+			),
+		grupos: z
+			.boolean()
+			.optional()
+			.describe(
+				'Uso de presentación (CIRA de pruebas, TASK-0029): si es true, separa el resultado en dos grupos, ' +
+					'primero "capacidad" (coincide su catálogo: servicio, sector, categoría CPV...) y después ' +
+					'"experiencia" (solo coincide en proyectos ejecutados). Cada fila trae "grupo", "capacidad" y ' +
+					'"experiencias_relacionadas". Sin este parámetro la respuesta no cambia.'
+			),
+		debug: z
+			.boolean()
+			.optional()
+			.describe(
+				'Fase 23A - uso interno de administración/benchmark, NUNCA para el flujo normal de CIRA. Si es ' +
+					'true, en vez de buscar empresas devuelve el objeto de diagnóstico de expansión canónica ' +
+					'(término detectado, conceptos, CPVs, conteo de candidatos por señal) para "query".'
+			),
+	perfil: z
+		.enum(['test'])
+		.optional()
+		.describe('TASK-0041: perfil del configurador del buscador. Solo lo envía CIRA Test; sin él, la búsqueda es la de siempre.'),
+};
+const SEARCH_OBJECT = z.object(SEARCH_INPUT);
+export type BuscarArgs = z.infer<typeof SEARCH_OBJECT>;
+
+/**
+ * Cuerpo de search_empresas, aparte para que la vista previa del configurador (TASK-0041) corra la misma búsqueda con
+ * la configuración vigente y con un borrador. `configForzada`: la del borrador (solo con perfil de prueba).
+ */
+export async function buscarEmpresas(env: Env, args: BuscarArgs, configForzada?: ConfigBusqueda | null) {
+	let { query } = args;
+	const { sector, ciudad, lugar, categoria_codigo, tipo_oferta, limit, resolvedPhrases, explain, grupos, debug, perfil } = args;
+	if (!query && !sector && !ciudad && !lugar && !categoria_codigo) {
+		return {
+			content: [
+				{
+					type: 'text' as const,
+					text: JSON.stringify({
+						error: 'Debe indicar al menos un filtro (query, sector, ciudad o categoria_codigo) - no se puede listar todas las empresas sin filtrar.',
+					}),
+				},
+			],
+		};
+	}
+
+	const max = limit ?? 20;
+	// Mismo criterio que el nivel EXACTO del sistema anterior (Fase MCP-4.9): un match literal
+	// nunca es ruido a recortar - un sector institucional completo puede tener 100+ empresas
+	// reales.
+	const exactMax = limit ?? 150;
+	const sql = getSql(env);
+	// TASK-0041: el perfil de prueba (CIRA Test) usa la configuración del configurador; sin perfil, la de siempre.
+	const config: ConfigBusqueda | null = perfil === 'test' ? configForzada ?? (await cargarConfig(sql)) : null;
+
+	// Fase 23A: modo diagnóstico - nunca lo usa CIRA en el flujo normal (el prompt de n8n no lo
+	// conoce), solo administración/benchmark vía curl/Postman con debug:true explícito.
+	if (debug && query) {
+		try {
+			const diagnostics = await debugCanonicalSearch(sql, env, query);
+			return { content: [{ type: 'text' as const, text: JSON.stringify(diagnostics, null, 2) }] };
+		} finally {
+			await sql.end({ timeout: 1 });
+		}
+	}
+
+	/** Filtros estructurados (sector/ciudad/categoria_codigo) - iguales para el filtro puro y para acotar el resultado fusionado. */
+	function structuredFilters() {
+		const conditions: ReturnType<typeof sql>[] = [];
+		if (sector) {
+			conditions.push(sql`exists (
+				select 1 from empresa_sector_service ess
+				join services sv on sv.id = ess.service_id
+				join sectors s on s.id = sv.sectors_id
+				where ess.empresa_id = e.id and unaccent(s.name) ilike unaccent(${'%' + sector + '%'})
+			)`);
+		}
+		if (ciudad) {
+			conditions.push(
+				sql`(unaccent(c.city_name) ilike unaccent(${'%' + ciudad + '%'}) or unaccent(st.state_name) ilike unaccent(${'%' + ciudad + '%'}))`
+			);
+		}
+		if (categoria_codigo) {
+			conditions.push(sql`exists (
+				select 1 from empresa_taxonomy_category etc
+				join taxonomy_categories tc on tc.id = etc.category_id
+				where etc.empresa_id = e.id
+					and tc.code like ${categoria_codigo + '%'}
+					${tipo_oferta ? sql`and unaccent(tc.tipo_oferta) ilike unaccent(${tipo_oferta})` : sql``}
+			)`);
+		}
+		return conditions;
+	}
+
+	/** TASK-0040: la respuesta con `lugar` es {resultados, lugar}; sin él, la lista de siempre. */
+	const responder = (resultados: unknown[], plan: PlanLugar | null, respaldo = false) => ({
+		content: [
+			{
+				type: 'text' as const,
+				text: JSON.stringify(lugar && plan ? { resultados, lugar: { ...plan.meta, respaldo } } : resultados, null, 2),
+			},
+		],
+	});
+	/** Cada fila con evidencia en el lugar lleva la frase de la experiencia que lo prueba. */
+	// Región: sin trabajos documentados pero con sede en uno de sus estados, la fila lleva lugar_sede (la sede no prueba
+	// trabajo allí; la interfaz lo dice).
+	const conEvidencia = <T extends { id: number | string; state_name?: string | null }>(rows: T[], plan: PlanLugar | null, respaldo = false) =>
+		!plan?.evidencia || respaldo
+			? rows
+			: rows.map((r) => {
+					const ev = plan.evidencia!.get(String(r.id));
+					if (ev) return { ...r, lugar_evidencia: ev };
+					const estado = plan.sedeEn?.(r) ?? null;
+					return estado ? { ...r, lugar_sede: { estado, region: plan.sedeRegion!.region } } : r;
+				});
+
+	/**
+	 * TASK-0040: operadoras de un lugar.
+	 *  - Lugar probado por experiencias (región, campo, instalación): operadora verificada = sector Operadores Y una
+	 *    experiencia que describe la operación de un campo o bloque del lugar (o la participación en una empresa
+	 *    mixta). El resto de las empresas con evidencia allí son contratistas: trabajo (fragmento) y cliente.
+	 *  - Estado o ciudad (sede): operadoras del sector con sede allí; si no hay, las del país (respaldo), sin contratistas.
+	 */
+	async function operadorasEn(plan: PlanLugar) {
+		const delSector = sql`exists (
+			select 1 from empresa_sector_service ess
+			join services sv on sv.id = ess.service_id
+			join sectors s on s.id = sv.sectors_id
+			where ess.empresa_id = e.id and unaccent(s.name) ilike ${'%operador%'}
+		)`;
+		const [{ total }] = await sql<{ total: number }[]>`select count(*)::int as total from empresas e where e.status_id = 1 and ${delSector}`;
+		const base = { rol: 'operadoras' as const, operadoras_directorio: total };
+		const fila = (r: EmpresaSearchRow, seccion: 'operadoras' | 'operadoras_sede' | 'contratistas', ev: EvidenciaEmpresa | undefined) => ({
+			...r,
+			seccion,
+			grupo: seccion === 'contratistas' ? ('experiencia' as const) : ('capacidad' as const),
+			match_type: 'exact' as const,
+			matched_via: seccion === 'contratistas' ? 'experiencia en el lugar' : seccion === 'operadoras_sede' ? 'sector: OPERADORES · sede en la región' : 'sector: OPERADORES',
+			match_level: 'declarado',
+			capacidad: null,
+			capacidades: [],
+			experiencias_relacionadas: ev ? [{ experiencia_id: ev.experiencia_id, fragmento: ev.fragmento, via: 'literal' as const }] : [],
+			nota_experiencia: ev ? 'La experiencia no acredita por sí sola fabricación o comercialización' : null,
+			...(ev ? { lugar_evidencia: ev } : {}),
+		});
+		const extra = structuredFilters();
+		if (plan.evidencia && plan.ids) {
+			const ev = plan.evidencia;
+			const ids = plan.ids;
+			const porEvidencia = ids.length ? [sql`e.status_id = 1`, sql`e.id in ${sql(ids)}`, ...extra].reduce((a, c) => sql`${a} and ${c}`) : null;
+			// Operadoras del sector (todas: son pocas) para cruzar con la evidencia y con la sede en los estados de la región.
+			const whereOps = [sql`e.status_id = 1`, delSector, ...extra].reduce((a, c) => sql`${a} and ${c}`);
+			const [rows, ops] = await Promise.all([
+				porEvidencia ? sql<EmpresaSearchRow[]>`${empresaSelectAndJoins(sql)} where ${porEvidencia}` : Promise.resolve([] as EmpresaSearchRow[]),
+				sql<EmpresaSearchRow[]>`${empresaSelectAndJoins(sql)} where ${whereOps} order by e.name`,
+			]);
+			const esOp = new Set(ops.map((o) => String(o.id)));
+			const RANGO = { exacto: 3, region: 2, sin_precisar: 1 } as const;
+			const orden = (a: EmpresaSearchRow, b: EmpresaSearchRow) => {
+				const x = ev.get(String(a.id))!, y = ev.get(String(b.id))!;
+				return Number(y.especifico) - Number(x.especifico) || RANGO[y.nivel] - RANGO[x.nivel] || y.experiencias - x.experiencias || a.name.localeCompare(b.name);
+			};
+			// 1. Verificadas: sector Operadores + experiencia que describe la operación de un campo o bloque del lugar.
+			const verificadas = rows.filter((r) => esOp.has(String(r.id)) && ev.get(String(r.id))!.opera).sort(orden);
+			const idsVer = new Set(verificadas.map((r) => String(r.id)));
+			// 2. Con sede en los estados de la región (decisión del propietario, 2026-12-18): no prueba que operen allí.
+			const enSede = plan.sedeEn ? ops.filter((r) => !idsVer.has(String(r.id)) && plan.sedeEn!(r)) : [];
+			const idsSede = new Set(enSede.map((r) => String(r.id)));
+			// 3. Contratistas: el resto de las empresas con trabajos documentados en el lugar.
+			const contratistas = rows.filter((r) => !idsVer.has(String(r.id)) && !idsSede.has(String(r.id))).sort(orden);
+			return {
+				filas: [
+					...verificadas.map((r) => fila(r, 'operadoras', ev.get(String(r.id)))),
+					...enSede.map((r) => ({ ...fila(r, 'operadoras_sede', ev.get(String(r.id))), lugar_sede: { estado: plan.sedeEn!(r), region: plan.sedeRegion!.region } })),
+					...contratistas.slice(0, EXPERIENCE_GROUP_LIMIT).map((r) => fila(r, 'contratistas', ev.get(String(r.id)))),
+				],
+				meta: { ...base, operadoras_verificadas: verificadas.length, operadoras_sede_region: enSede.length, contratistas_total: contratistas.length, respaldo: false },
+			};
+		}
+		// Estado o ciudad: operadoras del sector con sede allí; si no hay, las de todo el país.
+		const where = [sql`e.status_id = 1`, delSector, ...extra].reduce((a, c) => sql`${a} and ${c}`);
+		const todas = await sql<EmpresaSearchRow[]>`${empresaSelectAndJoins(sql)} where ${where} order by e.name`;
+		const enSede = plan.acepta ? todas.filter(plan.acepta) : todas;
+		const respaldo = enSede.length === 0;
+		return {
+			filas: (respaldo ? todas : enSede).map((r) => fila(r, 'operadoras', undefined)),
+			meta: { ...base, operadoras_verificadas: enSede.length, contratistas_total: null, respaldo },
+		};
+	}
+
+	try {
+		// TASK-0040: el lugar se resuelve sin base de datos; si es ambiguo o pendiente, no se busca.
+		let planP: Promise<PlanLugar> | null = null;
+		if (lugar) {
+			const previo = clasificarLugar(lugar, config?.mapa);
+			if (previo.meta.modo === 'ambiguo' || previo.meta.modo === 'pendiente') {
+				return responder([], { meta: previo.meta, acepta: null, evidencia: null, ids: null });
+			}
+			// En paralelo con la búsqueda: solo lee las experiencias que pueden probar el lugar.
+			planP = planificarLugar(sql, lugar, { mapa: config?.mapa, sedeRegion: config?.sedeRegion });
+			planP.catch(() => {});
+		}
+
+		// TASK-0040 (pedido del propietario, 2026-12-18): «operadores de la Faja» muestra primero las operadoras con
+		// evidencia de operar un campo o bloque del lugar, y aparte los contratistas con trabajos documentados allí.
+		// Si no hay operadoras verificadas, se dice; nunca se completa ese espacio con contratistas.
+		if (query && planP && esConsultaOperadoras(query)) {
+			const plan = await planP;
+			const { filas, meta } = await operadorasEn(plan);
+			return responder(filas, { ...plan, meta: { ...plan.meta, ...meta } }, meta.respaldo);
+		}
+
+		// Sin "query": filtro estructurado puro (sector/ciudad/categoria_codigo) - no hay texto
+		// libre que interpretar, no hace falta el buscador híbrido.
+		sinTexto: if (!query) {
+			const plan = planP ? await planP : null;
+			const conditions = [sql`e.status_id = 1`, ...structuredFilters()];
+			if (plan?.ids) {
+				// Región: trabajos documentados O sede en uno de sus estados (decisión del propietario, 2026-12-18).
+				const porSede = plan.sedeRegion?.estados.length
+					? plan.sedeRegion.estados.map((s) => sql`unaccent(st.state_name) ilike ${'%' + s + '%'}`).reduce((a, c) => sql`${a} or ${c}`)
+					: null;
+				if (plan.ids.length === 0 && !porSede) return responder([], plan);
+				const porEvidencia = plan.ids.length ? sql`e.id in ${sql(plan.ids)}` : null;
+				conditions.push(porEvidencia && porSede ? sql`(${porEvidencia} or ${porSede})` : porEvidencia ? porEvidencia : sql`(${porSede!})`);
+			}
+			const sede = plan && !plan.ids ? plan.sede : null;
+			if (sede?.estados.length) {
+				const alguno = sede.estados.map((s) => sql`unaccent(st.state_name) ilike ${'%' + s + '%'}`).reduce((a, c) => sql`${a} or ${c}`);
+				conditions.push(sql`(${alguno})`);
+			} else if (sede?.ciudad) {
+				conditions.push(
+					sql`(unaccent(c.city_name) ilike unaccent(${'%' + sede.ciudad + '%'}) or unaccent(st.state_name) ilike unaccent(${'%' + sede.ciudad + '%'}))`
+				);
+			}
+			const where = conditions.reduce((acc, c) => sql`${acc} and ${c}`);
+			const rows = await sql<EmpresaSearchRow[]>`
+				${empresaSelectAndJoins(sql)}
+				where ${where}
+				order by e.name
+				limit ${exactMax}
+			`;
+			// TASK-0040: lugar que el mapa no reconoce y sin empresas con sede allí («Cerro Negro» suelto, que por
+			// decisión del propietario no se lee como el campo): se busca como texto libre, como antes del mapa.
+			if (rows.length === 0 && plan && sede?.ciudad && !sede.estados.length && !sector && !categoria_codigo && !ciudad) {
+				query = sede.ciudad;
+				const meta = { ...plan.meta, como_texto: true };
+				planP = Promise.resolve({ meta, acepta: null, evidencia: null, ids: null });
+				break sinTexto;
+			}
+			const matchedVia = [
+				sector ? `sector: ${sector}` : null,
+				ciudad ? `ciudad o estado: ${ciudad}` : null,
+				lugar && plan ? `lugar: ${plan.meta.lugares.map((l) => l.nombre).join(', ') || lugar}` : null,
+				categoria_codigo ? `categoría CPV: ${categoria_codigo}` : null,
+			]
+				.filter((p): p is string => !!p)
+				.join(' · ');
+			// TASK-0040: con lugar probado por experiencias, primero la evidencia exacta y la más repetida.
+			const ev = plan?.evidencia ?? null;
+			const RANGO = { exacto: 3, region: 2, sin_precisar: 1 } as const;
+			// Primero los trabajos documentados (exactos y repetidos), después las empresas solo con sede en la región.
+			const ordered = ev
+				? [...rows].sort((a, b) => {
+						const x = ev.get(String(a.id)), y = ev.get(String(b.id));
+						if (!x || !y) return Number(!!y) - Number(!!x) || a.name.localeCompare(b.name);
+						return RANGO[y.nivel] - RANGO[x.nivel] || y.experiencias - x.experiencias || a.name.localeCompare(b.name);
+					})
+				: rows;
+			const tagged = ordered.map((r, i) => {
+				const e = ev?.get(String(r.id));
+				const estadoSede = !e && plan?.sedeEn ? plan.sedeEn(r) : null;
+				return {
+					...(estadoSede
+						? { grupo: 'experiencia' as const, match_level: 'adicional', capacidad: null, capacidades: [], experiencias_relacionadas: [], nota_experiencia: null, lugar_sede: { estado: estadoSede, region: plan!.sedeRegion!.region } }
+						: {}),
+					...r,
+					match_type: 'exact' as const,
+					matched_via: matchedVia,
+					// Con lugar probado por experiencias, la tarjeta es de «experiencia» con el fragmento que lo prueba.
+					...(e
+						? {
+								grupo: 'experiencia' as const,
+								match_level: 'declarado',
+								capacidad: null,
+								capacidades: [],
+								experiencias_relacionadas: [{ experiencia_id: e.experiencia_id, fragmento: e.fragmento, via: 'literal' as const }],
+								nota_experiencia: 'La experiencia no acredita por sí sola fabricación o comercialización',
+								lugar_evidencia: e,
+							}
+						: {}),
+					...(explain
+						? {
+								explain: {
+									posicion: i + 1,
+									puntaje: null,
+									puntaje_relativo: null,
+									fuentes: [{ fuente: 'Filtro', tipo: 'coincide', detalle: matchedVia }],
+									formula: e
+										? 'sin texto libre: empresas con experiencias en el lugar (primero la mención exacta y la más repetida)'
+										: 'sin texto libre: filtro estructurado, orden alfabético',
+								},
+							}
+						: {}),
+				};
+			});
+			return responder(tagged, plan);
+		}
+
+		// TASK-0040: si el lugar deja 0 empresas, se muestran las de todo el país y la respuesta lo dice.
+		const estadoLugar = { respaldo: false };
+		// TASK-0041: el vocabulario de prueba suma frases equivalentes («chupón» → «camión de vacío»).
+		const equivalentes = frasesEquivalentes(config, [query ?? '', ...(resolvedPhrases ?? [])].filter(Boolean));
+		const frasesResueltas = equivalentes.length ? [...(resolvedPhrases ?? []), ...equivalentes] : resolvedPhrases;
+
+		// TASK-0029: alternativa B (dos grupos), solo si se pide. Mismo filtro de empresas activas y de
+		// sector/ciudad/categoría que el camino de siempre.
+		if (grupos) {
+			const grouped = await searchTwoGroups<EmpresaSearchRow>(
+				sql,
+				env,
+				query,
+				frasesResueltas,
+				{ max, exactMax },
+				async (ids) => {
+					if (ids.length === 0) return [];
+					const conditions = [sql`e.status_id = 1`, sql`e.id in ${sql(ids)}`, ...structuredFilters()];
+					const where = conditions.reduce((acc, c) => sql`${acc} and ${c}`);
+					return sql<EmpresaSearchRow[]>`
+						${empresaSelectAndJoins(sql)}
+						where ${where}
+					`;
+				},
+				!!explain,
+				planP
+					? {
+							filtro: planP.then((p) => p.acepta as ((row: EmpresaSearchRow) => boolean) | null),
+							preferente: planP.then((p) => (p.evidencia ? (row: EmpresaSearchRow) => p.evidencia!.has(String(row.id)) : null)),
+							estado: estadoLugar,
+						}
+					: undefined,
+				config
+			);
+			const plan = planP ? await planP : null;
+			return responder(conEvidencia(grouped, plan, estadoLugar.respaldo), plan, estadoLugar.respaldo);
+		}
+
+		// Con "query": buscador híbrido de Fase MCP-7 (SQL estructurado + full-text + vectorial +
+		// léxico, fusionados por RRF ponderado) - ver hybrid-search.ts para el diseño completo.
+		// `resolvedPhrases` (de `resolve_search_intent`) SUMA conceptos - nunca reemplaza a
+		// `query`. Bug real encontrado calibrando esta fase: "empresas de construccion en
+		// maracaibo" -> el agente mandó query:"construccion" (la raíz correcta, REGLA UNICA) PERO
+		// resolvedPhrases:["empresas de construcción en Maracaibo"] (la oración completa, con la
+		// ciudad todavía pegada - resolve_search_intent no tiene forma de saber que "ciudad" ya se
+		// extrajo aparte). Si resolvedPhrases reemplazaba a query, se perdía la raíz limpia que sí
+		// encuentra a VINCCLER por substring (el caso de Fase MCP-4.9) - RRF es composicional,
+		// sumar `query` como una frase más no tiene costo cuando ya coincide con resolvedPhrases,
+		// y rescata la evidencia cuando no coincide.
+		const phrases = Array.from(new Set([query, ...(frasesResueltas ?? [])]));
+		// Fase 24: `computePhraseEvidence` reemplaza a `resolvePhraseEvidence` acá (mismas queries,
+		// mismo costo - ver docblock de esa función) para poder derivar `directCompanyCount` de los
+		// `namedLists` de la frase raíz (`phrases[0]` = `query`) sin una consulta aparte (antes
+		// `countDirectMatches` volvía a golpear la BD solo para `structuredList`, y con una
+		// definición de "directo" más angosta que la que ya usa DEBUG - ver `countDirectCompanies`).
+		const phraseDetails = await Promise.all(phrases.map((phrase) => computePhraseEvidence(sql, env, phrase, { config })));
+		const fusedEvidence = mergePhraseEvidence(phraseDetails.map((d) => d.result));
+		const ranked = rankedIds(fusedEvidence);
+
+		if (ranked.length === 0) {
+			return responder([], planP ? await planP : null);
+		}
+
+		const directCompanyCount = countDirectCompanies(phraseDetails[0].namedLists);
+		const effectiveLimit = directCompanyCount > max ? exactMax : max;
+
+		const candidateIds = ranked.map((r) => r.empresa_id);
+		const conditions = [sql`e.status_id = 1`, sql`e.id in ${sql(candidateIds)}`, ...structuredFilters()];
+		const where = conditions.reduce((acc, c) => sql`${acc} and ${c}`);
+
+		const todas = await sql<EmpresaSearchRow[]>`
+			${empresaSelectAndJoins(sql)}
+			where ${where}
+		`;
+		// TASK-0040: mismo filtro por lugar que el modo de dos grupos, antes del corte y con respaldo.
+		const plan = planP ? await planP : null;
+		let rows: EmpresaSearchRow[] = todas;
+		if (plan?.acepta) {
+			const enLugar = todas.filter(plan.acepta);
+			if (enLugar.length) rows = enLugar;
+			else estadoLugar.respaldo = true;
+		}
+
+		const evidenceByEmpresaId = new Map(ranked.map((r) => [r.empresa_id, r]));
+		const tagged = rows
+			.map((r) => {
+				const evidence = evidenceByEmpresaId.get(r.id);
+				return {
+					row: {
+						...r,
+						match_type: evidence?.matchType ?? 'exact',
+						matched_via: evidence?.matchedVia ?? '',
+						// TASK-0013 (2026-11-09): declarado | similar | adicional - ver LIST_TIER.
+						match_level: TIER_NAME[evidence?.tier ?? 3],
+					},
+					score: evidence?.score ?? 0,
+					tier: evidence?.tier ?? 3,
+				};
+			})
+			.sort(compareTierThenScore)
+			.slice(0, effectiveLimit);
+
+		if (!explain) {
+			return responder(conEvidencia(tagged.map((c) => c.row), plan, estadoLugar.respaldo), plan, estadoLugar.respaldo);
+		}
+
+		// TASK-0013: explicación por resultado, calculada DESPUÉS de ordenar y cortar - solo lee.
+		const explanations = await buildExplanations(
+			sql,
+			phrases,
+			phraseDetails,
+			tagged.map((c) => String(c.row.id)),
+			new Map(tagged.map((c) => [String(c.row.id), c.score]))
+		);
+		const withExplain = tagged.map((c) => ({ ...c.row, explain: explanations.get(String(c.row.id)) ?? null }));
+		return responder(conEvidencia(withExplain, plan, estadoLugar.respaldo), plan, estadoLugar.respaldo);
+	} finally {
+		await sql.end({ timeout: 1 });
+	}
+}
+
 export function registerEmpresaTools(server: McpServer, env: Env): void {
 	server.registerTool(
 		'search_empresas',
@@ -320,473 +807,9 @@ export function registerEmpresaTools(server: McpServer, env: Env): void {
 				'Si antes llamaste a "resolve_search_intent" para esta misma consulta, pasá su resultado en ' +
 				'"resolvedPhrases" (ver ese parámetro) - si te devolvió una pregunta de aclaración, no llames a ' +
 				'esta tool todavía, respondé esa pregunta primero.',
-			inputSchema: {
-				query: z.string().min(2).optional().describe('Texto libre: nombre de empresa, servicio o sector'),
-				sector: z.string().optional().describe('Nombre (parcial) de uno de los 8 sectores institucionales, ej. "construccion"'),
-				ciudad: z.string().optional().describe('Nombre (parcial) de ciudad o estado, ej. "maracaibo" o "zulia"'),
-				lugar: z
-					.string()
-					.min(2)
-					.max(120)
-					.optional()
-					.describe(
-						'TASK-0040: lugar tal como lo escribió el usuario (región, campo, bloque, refinería, complejo, estado o ' +
-							'ciudad; tolera erratas como "la fala"). Si es ambiguo devuelve las opciones sin buscar.'
-					),
-				categoria_codigo: z
-					.string()
-					.optional()
-					.describe('Código CPV (prefijo, ej. "CPV-05") de la taxonomía nueva - con datos reales desde el 15 sep 2026'),
-				tipo_oferta: z
-					.string()
-					.optional()
-					.describe('Filtra además por tipo de oferta de la categoría CPV - solo aplica junto con categoria_codigo'),
-				limit: z
-					.number()
-					.int()
-					.min(1)
-					.max(200)
-					.optional()
-					.describe(
-						'Máximo de resultados (default 20, o 150 para el nivel EXACTO cuando la coincidencia es amplia - ' +
-							'ej. un sector institucional completo puede tener 100+ empresas reales, no es ruido a recortar)'
-					),
-				queryIntent: z
-					.enum(['SECTOR', 'SERVICE', 'COMPANY', 'RIF', 'CITY', 'MIXED'])
-					.optional()
-					.describe(
-						'La clasificación de intención que ya calculaste para este mensaje (mismo valor que ponés en ' +
-							'tu JSON de salida) - úsala tal cual, no la repitas si no la tenés clara. Ayuda a la tool a no ' +
-							'confundir un término de negocio genérico con un intento de nombre de empresa.'
-					),
-				resolvedPhrases: z
-					.array(z.string())
-					.optional()
-					.describe(
-						'Solo si llamaste antes a resolve_search_intent para este mensaje: pasá acá tal cual su ' +
-							'"search_phrases" (una frase compuesta única, o varios conceptos independientes - cada uno se ' +
-							'busca por separado y se combinan los resultados). Si no llamaste a resolve_search_intent, ' +
-							'omitilo - "query" solo sigue funcionando igual que siempre.'
-					),
-				explain: z
-					.boolean()
-					.optional()
-					.describe(
-						'Uso de presentación (CIRA de pruebas): si es true, cada empresa trae además "explain" con ' +
-							'las fuentes que la encontraron (nombre, servicio, sector, experiencia, taxonomía CPV, texto ' +
-							'del perfil...), el aporte de cada una y el puntaje con el que quedó ordenada. No cambia el ' +
-							'orden, el corte ni los resultados.'
-					),
-				grupos: z
-					.boolean()
-					.optional()
-					.describe(
-						'Uso de presentación (CIRA de pruebas, TASK-0029): si es true, separa el resultado en dos grupos, ' +
-							'primero "capacidad" (coincide su catálogo: servicio, sector, categoría CPV...) y después ' +
-							'"experiencia" (solo coincide en proyectos ejecutados). Cada fila trae "grupo", "capacidad" y ' +
-							'"experiencias_relacionadas". Sin este parámetro la respuesta no cambia.'
-					),
-				debug: z
-					.boolean()
-					.optional()
-					.describe(
-						'Fase 23A - uso interno de administración/benchmark, NUNCA para el flujo normal de CIRA. Si es ' +
-							'true, en vez de buscar empresas devuelve el objeto de diagnóstico de expansión canónica ' +
-							'(término detectado, conceptos, CPVs, conteo de candidatos por señal) para "query".'
-					),
-			},
+			inputSchema: SEARCH_INPUT,
 		},
-		async ({ query, sector, ciudad, lugar, categoria_codigo, tipo_oferta, limit, resolvedPhrases, explain, grupos, debug }) => {
-			if (!query && !sector && !ciudad && !lugar && !categoria_codigo) {
-				return {
-					content: [
-						{
-							type: 'text' as const,
-							text: JSON.stringify({
-								error: 'Debe indicar al menos un filtro (query, sector, ciudad o categoria_codigo) - no se puede listar todas las empresas sin filtrar.',
-							}),
-						},
-					],
-				};
-			}
-
-			const max = limit ?? 20;
-			// Mismo criterio que el nivel EXACTO del sistema anterior (Fase MCP-4.9): un match literal
-			// nunca es ruido a recortar - un sector institucional completo puede tener 100+ empresas
-			// reales.
-			const exactMax = limit ?? 150;
-			const sql = getSql(env);
-
-			// Fase 23A: modo diagnóstico - nunca lo usa CIRA en el flujo normal (el prompt de n8n no lo
-			// conoce), solo administración/benchmark vía curl/Postman con debug:true explícito.
-			if (debug && query) {
-				try {
-					const diagnostics = await debugCanonicalSearch(sql, env, query);
-					return { content: [{ type: 'text' as const, text: JSON.stringify(diagnostics, null, 2) }] };
-				} finally {
-					await sql.end({ timeout: 1 });
-				}
-			}
-
-			/** Filtros estructurados (sector/ciudad/categoria_codigo) - iguales para el filtro puro y para acotar el resultado fusionado. */
-			function structuredFilters() {
-				const conditions: ReturnType<typeof sql>[] = [];
-				if (sector) {
-					conditions.push(sql`exists (
-						select 1 from empresa_sector_service ess
-						join services sv on sv.id = ess.service_id
-						join sectors s on s.id = sv.sectors_id
-						where ess.empresa_id = e.id and unaccent(s.name) ilike unaccent(${'%' + sector + '%'})
-					)`);
-				}
-				if (ciudad) {
-					conditions.push(
-						sql`(unaccent(c.city_name) ilike unaccent(${'%' + ciudad + '%'}) or unaccent(st.state_name) ilike unaccent(${'%' + ciudad + '%'}))`
-					);
-				}
-				if (categoria_codigo) {
-					conditions.push(sql`exists (
-						select 1 from empresa_taxonomy_category etc
-						join taxonomy_categories tc on tc.id = etc.category_id
-						where etc.empresa_id = e.id
-							and tc.code like ${categoria_codigo + '%'}
-							${tipo_oferta ? sql`and unaccent(tc.tipo_oferta) ilike unaccent(${tipo_oferta})` : sql``}
-					)`);
-				}
-				return conditions;
-			}
-
-			/** TASK-0040: la respuesta con `lugar` es {resultados, lugar}; sin él, la lista de siempre. */
-			const responder = (resultados: unknown[], plan: PlanLugar | null, respaldo = false) => ({
-				content: [
-					{
-						type: 'text' as const,
-						text: JSON.stringify(lugar && plan ? { resultados, lugar: { ...plan.meta, respaldo } } : resultados, null, 2),
-					},
-				],
-			});
-			/** Cada fila con evidencia en el lugar lleva la frase de la experiencia que lo prueba. */
-			// Región: sin trabajos documentados pero con sede en uno de sus estados, la fila lleva lugar_sede (la sede no prueba
-			// trabajo allí; la interfaz lo dice).
-			const conEvidencia = <T extends { id: number | string; state_name?: string | null }>(rows: T[], plan: PlanLugar | null, respaldo = false) =>
-				!plan?.evidencia || respaldo
-					? rows
-					: rows.map((r) => {
-							const ev = plan.evidencia!.get(String(r.id));
-							if (ev) return { ...r, lugar_evidencia: ev };
-							const estado = plan.sedeEn?.(r) ?? null;
-							return estado ? { ...r, lugar_sede: { estado, region: plan.sedeRegion!.region } } : r;
-						});
-
-			/**
-			 * TASK-0040: operadoras de un lugar.
-			 *  - Lugar probado por experiencias (región, campo, instalación): operadora verificada = sector Operadores Y una
-			 *    experiencia que describe la operación de un campo o bloque del lugar (o la participación en una empresa
-			 *    mixta). El resto de las empresas con evidencia allí son contratistas: trabajo (fragmento) y cliente.
-			 *  - Estado o ciudad (sede): operadoras del sector con sede allí; si no hay, las del país (respaldo), sin contratistas.
-			 */
-			async function operadorasEn(plan: PlanLugar) {
-				const delSector = sql`exists (
-					select 1 from empresa_sector_service ess
-					join services sv on sv.id = ess.service_id
-					join sectors s on s.id = sv.sectors_id
-					where ess.empresa_id = e.id and unaccent(s.name) ilike ${'%operador%'}
-				)`;
-				const [{ total }] = await sql<{ total: number }[]>`select count(*)::int as total from empresas e where e.status_id = 1 and ${delSector}`;
-				const base = { rol: 'operadoras' as const, operadoras_directorio: total };
-				const fila = (r: EmpresaSearchRow, seccion: 'operadoras' | 'operadoras_sede' | 'contratistas', ev: EvidenciaEmpresa | undefined) => ({
-					...r,
-					seccion,
-					grupo: seccion === 'contratistas' ? ('experiencia' as const) : ('capacidad' as const),
-					match_type: 'exact' as const,
-					matched_via: seccion === 'contratistas' ? 'experiencia en el lugar' : seccion === 'operadoras_sede' ? 'sector: OPERADORES · sede en la región' : 'sector: OPERADORES',
-					match_level: 'declarado',
-					capacidad: null,
-					capacidades: [],
-					experiencias_relacionadas: ev ? [{ experiencia_id: ev.experiencia_id, fragmento: ev.fragmento, via: 'literal' as const }] : [],
-					nota_experiencia: ev ? 'La experiencia no acredita por sí sola fabricación o comercialización' : null,
-					...(ev ? { lugar_evidencia: ev } : {}),
-				});
-				const extra = structuredFilters();
-				if (plan.evidencia && plan.ids) {
-					const ev = plan.evidencia;
-					const ids = plan.ids;
-					const porEvidencia = ids.length ? [sql`e.status_id = 1`, sql`e.id in ${sql(ids)}`, ...extra].reduce((a, c) => sql`${a} and ${c}`) : null;
-					// Operadoras del sector (todas: son pocas) para cruzar con la evidencia y con la sede en los estados de la región.
-					const whereOps = [sql`e.status_id = 1`, delSector, ...extra].reduce((a, c) => sql`${a} and ${c}`);
-					const [rows, ops] = await Promise.all([
-						porEvidencia ? sql<EmpresaSearchRow[]>`${empresaSelectAndJoins(sql)} where ${porEvidencia}` : Promise.resolve([] as EmpresaSearchRow[]),
-						sql<EmpresaSearchRow[]>`${empresaSelectAndJoins(sql)} where ${whereOps} order by e.name`,
-					]);
-					const esOp = new Set(ops.map((o) => String(o.id)));
-					const RANGO = { exacto: 3, region: 2, sin_precisar: 1 } as const;
-					const orden = (a: EmpresaSearchRow, b: EmpresaSearchRow) => {
-						const x = ev.get(String(a.id))!, y = ev.get(String(b.id))!;
-						return Number(y.especifico) - Number(x.especifico) || RANGO[y.nivel] - RANGO[x.nivel] || y.experiencias - x.experiencias || a.name.localeCompare(b.name);
-					};
-					// 1. Verificadas: sector Operadores + experiencia que describe la operación de un campo o bloque del lugar.
-					const verificadas = rows.filter((r) => esOp.has(String(r.id)) && ev.get(String(r.id))!.opera).sort(orden);
-					const idsVer = new Set(verificadas.map((r) => String(r.id)));
-					// 2. Con sede en los estados de la región (decisión del propietario, 2026-12-18): no prueba que operen allí.
-					const enSede = plan.sedeEn ? ops.filter((r) => !idsVer.has(String(r.id)) && plan.sedeEn!(r)) : [];
-					const idsSede = new Set(enSede.map((r) => String(r.id)));
-					// 3. Contratistas: el resto de las empresas con trabajos documentados en el lugar.
-					const contratistas = rows.filter((r) => !idsVer.has(String(r.id)) && !idsSede.has(String(r.id))).sort(orden);
-					return {
-						filas: [
-							...verificadas.map((r) => fila(r, 'operadoras', ev.get(String(r.id)))),
-							...enSede.map((r) => ({ ...fila(r, 'operadoras_sede', ev.get(String(r.id))), lugar_sede: { estado: plan.sedeEn!(r), region: plan.sedeRegion!.region } })),
-							...contratistas.slice(0, EXPERIENCE_GROUP_LIMIT).map((r) => fila(r, 'contratistas', ev.get(String(r.id)))),
-						],
-						meta: { ...base, operadoras_verificadas: verificadas.length, operadoras_sede_region: enSede.length, contratistas_total: contratistas.length, respaldo: false },
-					};
-				}
-				// Estado o ciudad: operadoras del sector con sede allí; si no hay, las de todo el país.
-				const where = [sql`e.status_id = 1`, delSector, ...extra].reduce((a, c) => sql`${a} and ${c}`);
-				const todas = await sql<EmpresaSearchRow[]>`${empresaSelectAndJoins(sql)} where ${where} order by e.name`;
-				const enSede = plan.acepta ? todas.filter(plan.acepta) : todas;
-				const respaldo = enSede.length === 0;
-				return {
-					filas: (respaldo ? todas : enSede).map((r) => fila(r, 'operadoras', undefined)),
-					meta: { ...base, operadoras_verificadas: enSede.length, contratistas_total: null, respaldo },
-				};
-			}
-
-			try {
-				// TASK-0040: el lugar se resuelve sin base de datos; si es ambiguo o pendiente, no se busca.
-				let planP: Promise<PlanLugar> | null = null;
-				if (lugar) {
-					const previo = clasificarLugar(lugar);
-					if (previo.meta.modo === 'ambiguo' || previo.meta.modo === 'pendiente') {
-						return responder([], { meta: previo.meta, acepta: null, evidencia: null, ids: null });
-					}
-					// En paralelo con la búsqueda: solo lee las experiencias que pueden probar el lugar.
-					planP = planificarLugar(sql, lugar);
-					planP.catch(() => {});
-				}
-
-				// TASK-0040 (pedido del propietario, 2026-12-18): «operadores de la Faja» muestra primero las operadoras con
-				// evidencia de operar un campo o bloque del lugar, y aparte los contratistas con trabajos documentados allí.
-				// Si no hay operadoras verificadas, se dice; nunca se completa ese espacio con contratistas.
-				if (query && planP && esConsultaOperadoras(query)) {
-					const plan = await planP;
-					const { filas, meta } = await operadorasEn(plan);
-					return responder(filas, { ...plan, meta: { ...plan.meta, ...meta } }, meta.respaldo);
-				}
-
-				// Sin "query": filtro estructurado puro (sector/ciudad/categoria_codigo) - no hay texto
-				// libre que interpretar, no hace falta el buscador híbrido.
-				sinTexto: if (!query) {
-					const plan = planP ? await planP : null;
-					const conditions = [sql`e.status_id = 1`, ...structuredFilters()];
-					if (plan?.ids) {
-						// Región: trabajos documentados O sede en uno de sus estados (decisión del propietario, 2026-12-18).
-						const porSede = plan.sedeRegion?.estados.length
-							? plan.sedeRegion.estados.map((s) => sql`unaccent(st.state_name) ilike ${'%' + s + '%'}`).reduce((a, c) => sql`${a} or ${c}`)
-							: null;
-						if (plan.ids.length === 0 && !porSede) return responder([], plan);
-						const porEvidencia = plan.ids.length ? sql`e.id in ${sql(plan.ids)}` : null;
-						conditions.push(porEvidencia && porSede ? sql`(${porEvidencia} or ${porSede})` : porEvidencia ? porEvidencia : sql`(${porSede!})`);
-					}
-					const sede = plan && !plan.ids ? plan.sede : null;
-					if (sede?.estados.length) {
-						const alguno = sede.estados.map((s) => sql`unaccent(st.state_name) ilike ${'%' + s + '%'}`).reduce((a, c) => sql`${a} or ${c}`);
-						conditions.push(sql`(${alguno})`);
-					} else if (sede?.ciudad) {
-						conditions.push(
-							sql`(unaccent(c.city_name) ilike unaccent(${'%' + sede.ciudad + '%'}) or unaccent(st.state_name) ilike unaccent(${'%' + sede.ciudad + '%'}))`
-						);
-					}
-					const where = conditions.reduce((acc, c) => sql`${acc} and ${c}`);
-					const rows = await sql<EmpresaSearchRow[]>`
-						${empresaSelectAndJoins(sql)}
-						where ${where}
-						order by e.name
-						limit ${exactMax}
-					`;
-					// TASK-0040: lugar que el mapa no reconoce y sin empresas con sede allí («Cerro Negro» suelto, que por
-					// decisión del propietario no se lee como el campo): se busca como texto libre, como antes del mapa.
-					if (rows.length === 0 && plan && sede?.ciudad && !sede.estados.length && !sector && !categoria_codigo && !ciudad) {
-						query = sede.ciudad;
-						const meta = { ...plan.meta, como_texto: true };
-						planP = Promise.resolve({ meta, acepta: null, evidencia: null, ids: null });
-						break sinTexto;
-					}
-					const matchedVia = [
-						sector ? `sector: ${sector}` : null,
-						ciudad ? `ciudad o estado: ${ciudad}` : null,
-						lugar && plan ? `lugar: ${plan.meta.lugares.map((l) => l.nombre).join(', ') || lugar}` : null,
-						categoria_codigo ? `categoría CPV: ${categoria_codigo}` : null,
-					]
-						.filter((p): p is string => !!p)
-						.join(' · ');
-					// TASK-0040: con lugar probado por experiencias, primero la evidencia exacta y la más repetida.
-					const ev = plan?.evidencia ?? null;
-					const RANGO = { exacto: 3, region: 2, sin_precisar: 1 } as const;
-					// Primero los trabajos documentados (exactos y repetidos), después las empresas solo con sede en la región.
-					const ordered = ev
-						? [...rows].sort((a, b) => {
-								const x = ev.get(String(a.id)), y = ev.get(String(b.id));
-								if (!x || !y) return Number(!!y) - Number(!!x) || a.name.localeCompare(b.name);
-								return RANGO[y.nivel] - RANGO[x.nivel] || y.experiencias - x.experiencias || a.name.localeCompare(b.name);
-							})
-						: rows;
-					const tagged = ordered.map((r, i) => {
-						const e = ev?.get(String(r.id));
-						const estadoSede = !e && plan?.sedeEn ? plan.sedeEn(r) : null;
-						return {
-							...(estadoSede
-								? { grupo: 'experiencia' as const, match_level: 'adicional', capacidad: null, capacidades: [], experiencias_relacionadas: [], nota_experiencia: null, lugar_sede: { estado: estadoSede, region: plan!.sedeRegion!.region } }
-								: {}),
-							...r,
-							match_type: 'exact' as const,
-							matched_via: matchedVia,
-							// Con lugar probado por experiencias, la tarjeta es de «experiencia» con el fragmento que lo prueba.
-							...(e
-								? {
-										grupo: 'experiencia' as const,
-										match_level: 'declarado',
-										capacidad: null,
-										capacidades: [],
-										experiencias_relacionadas: [{ experiencia_id: e.experiencia_id, fragmento: e.fragmento, via: 'literal' as const }],
-										nota_experiencia: 'La experiencia no acredita por sí sola fabricación o comercialización',
-										lugar_evidencia: e,
-									}
-								: {}),
-							...(explain
-								? {
-										explain: {
-											posicion: i + 1,
-											puntaje: null,
-											puntaje_relativo: null,
-											fuentes: [{ fuente: 'Filtro', tipo: 'coincide', detalle: matchedVia }],
-											formula: e
-												? 'sin texto libre: empresas con experiencias en el lugar (primero la mención exacta y la más repetida)'
-												: 'sin texto libre: filtro estructurado, orden alfabético',
-										},
-									}
-								: {}),
-						};
-					});
-					return responder(tagged, plan);
-				}
-
-				// TASK-0040: si el lugar deja 0 empresas, se muestran las de todo el país y la respuesta lo dice.
-				const estadoLugar = { respaldo: false };
-
-				// TASK-0029: alternativa B (dos grupos), solo si se pide. Mismo filtro de empresas activas y de
-				// sector/ciudad/categoría que el camino de siempre.
-				if (grupos) {
-					const grouped = await searchTwoGroups<EmpresaSearchRow>(
-						sql,
-						env,
-						query,
-						resolvedPhrases,
-						{ max, exactMax },
-						async (ids) => {
-							if (ids.length === 0) return [];
-							const conditions = [sql`e.status_id = 1`, sql`e.id in ${sql(ids)}`, ...structuredFilters()];
-							const where = conditions.reduce((acc, c) => sql`${acc} and ${c}`);
-							return sql<EmpresaSearchRow[]>`
-								${empresaSelectAndJoins(sql)}
-								where ${where}
-							`;
-						},
-						!!explain,
-						planP
-							? {
-									filtro: planP.then((p) => p.acepta as ((row: EmpresaSearchRow) => boolean) | null),
-									preferente: planP.then((p) => (p.evidencia ? (row: EmpresaSearchRow) => p.evidencia!.has(String(row.id)) : null)),
-									estado: estadoLugar,
-								}
-							: undefined
-					);
-					const plan = planP ? await planP : null;
-					return responder(conEvidencia(grouped, plan, estadoLugar.respaldo), plan, estadoLugar.respaldo);
-				}
-
-				// Con "query": buscador híbrido de Fase MCP-7 (SQL estructurado + full-text + vectorial +
-				// léxico, fusionados por RRF ponderado) - ver hybrid-search.ts para el diseño completo.
-				// `resolvedPhrases` (de `resolve_search_intent`) SUMA conceptos - nunca reemplaza a
-				// `query`. Bug real encontrado calibrando esta fase: "empresas de construccion en
-				// maracaibo" -> el agente mandó query:"construccion" (la raíz correcta, REGLA UNICA) PERO
-				// resolvedPhrases:["empresas de construcción en Maracaibo"] (la oración completa, con la
-				// ciudad todavía pegada - resolve_search_intent no tiene forma de saber que "ciudad" ya se
-				// extrajo aparte). Si resolvedPhrases reemplazaba a query, se perdía la raíz limpia que sí
-				// encuentra a VINCCLER por substring (el caso de Fase MCP-4.9) - RRF es composicional,
-				// sumar `query` como una frase más no tiene costo cuando ya coincide con resolvedPhrases,
-				// y rescata la evidencia cuando no coincide.
-				const phrases = Array.from(new Set([query, ...(resolvedPhrases ?? [])]));
-				// Fase 24: `computePhraseEvidence` reemplaza a `resolvePhraseEvidence` acá (mismas queries,
-				// mismo costo - ver docblock de esa función) para poder derivar `directCompanyCount` de los
-				// `namedLists` de la frase raíz (`phrases[0]` = `query`) sin una consulta aparte (antes
-				// `countDirectMatches` volvía a golpear la BD solo para `structuredList`, y con una
-				// definición de "directo" más angosta que la que ya usa DEBUG - ver `countDirectCompanies`).
-				const phraseDetails = await Promise.all(phrases.map((phrase) => computePhraseEvidence(sql, env, phrase)));
-				const fusedEvidence = mergePhraseEvidence(phraseDetails.map((d) => d.result));
-				const ranked = rankedIds(fusedEvidence);
-
-				if (ranked.length === 0) {
-					return responder([], planP ? await planP : null);
-				}
-
-				const directCompanyCount = countDirectCompanies(phraseDetails[0].namedLists);
-				const effectiveLimit = directCompanyCount > max ? exactMax : max;
-
-				const candidateIds = ranked.map((r) => r.empresa_id);
-				const conditions = [sql`e.status_id = 1`, sql`e.id in ${sql(candidateIds)}`, ...structuredFilters()];
-				const where = conditions.reduce((acc, c) => sql`${acc} and ${c}`);
-
-				const todas = await sql<EmpresaSearchRow[]>`
-					${empresaSelectAndJoins(sql)}
-					where ${where}
-				`;
-				// TASK-0040: mismo filtro por lugar que el modo de dos grupos, antes del corte y con respaldo.
-				const plan = planP ? await planP : null;
-				let rows: EmpresaSearchRow[] = todas;
-				if (plan?.acepta) {
-					const enLugar = todas.filter(plan.acepta);
-					if (enLugar.length) rows = enLugar;
-					else estadoLugar.respaldo = true;
-				}
-
-				const evidenceByEmpresaId = new Map(ranked.map((r) => [r.empresa_id, r]));
-				const tagged = rows
-					.map((r) => {
-						const evidence = evidenceByEmpresaId.get(r.id);
-						return {
-							row: {
-								...r,
-								match_type: evidence?.matchType ?? 'exact',
-								matched_via: evidence?.matchedVia ?? '',
-								// TASK-0013 (2026-11-09): declarado | similar | adicional - ver LIST_TIER.
-								match_level: TIER_NAME[evidence?.tier ?? 3],
-							},
-							score: evidence?.score ?? 0,
-							tier: evidence?.tier ?? 3,
-						};
-					})
-					.sort(compareTierThenScore)
-					.slice(0, effectiveLimit);
-
-				if (!explain) {
-					return responder(conEvidencia(tagged.map((c) => c.row), plan, estadoLugar.respaldo), plan, estadoLugar.respaldo);
-				}
-
-				// TASK-0013: explicación por resultado, calculada DESPUÉS de ordenar y cortar - solo lee.
-				const explanations = await buildExplanations(
-					sql,
-					phrases,
-					phraseDetails,
-					tagged.map((c) => String(c.row.id)),
-					new Map(tagged.map((c) => [String(c.row.id), c.score]))
-				);
-				const withExplain = tagged.map((c) => ({ ...c.row, explain: explanations.get(String(c.row.id)) ?? null }));
-				return responder(conEvidencia(withExplain, plan, estadoLugar.respaldo), plan, estadoLugar.respaldo);
-			} finally {
-				await sql.end({ timeout: 1 });
-			}
-		}
+		(args) => buscarEmpresas(env, args)
 	);
 
 	server.registerTool(

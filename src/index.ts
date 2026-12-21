@@ -26,6 +26,7 @@ import { registerEmpresaTools } from './empresa-tools';
 import { registerIntentTools } from './intent-tools';
 import { resolveDebugSearch } from './debug-search';
 import { handleSearchLog, handleSearchFeedback } from './search-feedback';
+import { handleReglas, handleInventario, handleVistaPrevia } from './config-rutas';
 
 export interface Env {
 	AI: Ai;
@@ -69,6 +70,18 @@ export default {
 		}
 		if (url.pathname === '/search-feedback' && request.method === 'POST') {
 			return handleSearchFeedback(request, env);
+		}
+
+		// TASK-0041: configurador del buscador (perfil de prueba). Reglas: n8n (MCP_TOKEN); inventario y vista previa: el
+		// panel de Laravel (EMBED_TOKEN, el mismo que ya usa para los embeddings). Solo lectura.
+		if (url.pathname === '/cira-config/reglas' && request.method === 'GET') {
+			return handleReglas(request, env);
+		}
+		if (url.pathname === '/cira-config/inventario' && request.method === 'GET') {
+			return handleInventario(request, env);
+		}
+		if (url.pathname === '/cira-config/vista-previa' && request.method === 'POST') {
+			return handleVistaPrevia(request, env);
 		}
 
 		if (url.pathname === '/debug-search') {

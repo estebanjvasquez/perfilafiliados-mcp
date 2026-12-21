@@ -17,6 +17,7 @@
  */
 import type { getSql } from './db';
 import type { Env } from './index';
+import type { ConfigBusqueda } from './config-busqueda';
 import {
 	computePhraseEvidence,
 	countDirectCompanies,
@@ -267,12 +268,14 @@ export async function searchTwoGroups<R extends { id: number | string }>(
 	limits: { max: number; exactMax: number },
 	fetchRows: (ids: string[]) => Promise<R[]>,
 	explain: boolean,
-	lugar?: { filtro: Promise<((row: R) => boolean) | null>; preferente?: Promise<((row: R) => boolean) | null>; estado: { respaldo: boolean } }
+	lugar?: { filtro: Promise<((row: R) => boolean) | null>; preferente?: Promise<((row: R) => boolean) | null>; estado: { respaldo: boolean } },
+	/** TASK-0041: configuración del perfil de prueba (fuentes, pesos, vocabulario). */
+	config?: ConfigBusqueda | null
 ): Promise<TwoGroupRow<R>[]> {
 	const groupsOfPhrases = dedupPhrases([query, ...(resolvedPhrases ?? [])]);
 	if (groupsOfPhrases.length === 0) return [];
 	const phrases = groupsOfPhrases.map((g) => g.frase);
-	const details = await Promise.all(groupsOfPhrases.map((g) => computePhraseEvidence(sql, env, g.frase, { grupos: true, variantes: g.variantes })));
+	const details = await Promise.all(groupsOfPhrases.map((g) => computePhraseEvidence(sql, env, g.frase, { grupos: true, variantes: g.variantes, config })));
 
 	const capMerged = mergePhraseEvidence(details.map((d) => d.groups!.capacidad.result));
 	const expMerged = mergePhraseEvidence(details.map((d) => d.groups!.experiencia.result));

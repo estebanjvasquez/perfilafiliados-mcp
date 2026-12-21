@@ -12,7 +12,7 @@
 //
 // Sin dependencias del Worker en tiempo de ejecución (solo tipos): node lo puede probar quitando los tipos.
 import type { getSql } from '../db';
-import { resolverLugar, evidenciaLugar, frasesObjetivo, estadosDeMencion, nombreDe, normalizar, esMencionGenerica, CATALOGO_VERSION, type LugarResuelto, type ResolucionLugar, type MencionLugar } from './lugares.ts';
+import { normalizar, MAPA_BASE, type Mapa, type LugarResuelto, type ResolucionLugar, type MencionLugar } from './lugares.ts';
 
 type Sql = ReturnType<typeof getSql>;
 type Nivel = 'exacto' | 'region' | 'sin_precisar';
@@ -103,8 +103,9 @@ function sinRelloInicial(palabras: string[]): string[] {
 }
 
 /** Resolución sin tocar la base de datos: decide el modo y si hace falta buscar. */
-export function clasificarLugar(texto: string) {
-	const res = resolverLugar(texto);
+/** `mapa`: el del perfil de prueba con los ajustes del configurador (TASK-0041); por omisión, el de TASK-0040. */
+export function clasificarLugar(texto: string, mapa: Mapa = MAPA_BASE) {
+	const res = mapa.resolverLugar(texto);
 	const objetivos = res.lugares.filter((l) => BUSCAN.has(l.tipo));
 	const estados = res.lugares.filter((l) => l.tipo === 'estado');
 	const pendientes = res.lugares.filter((l) => l.tipo === 'pendiente');
@@ -121,7 +122,7 @@ export function clasificarLugar(texto: string) {
 		ambiguos: modo === 'ambiguo' ? ambiguosReales : res.ambiguos,
 		respaldo: false,
 		empresas_con_evidencia: null,
-		version: CATALOGO_VERSION,
+		version: mapa.version,
 	};
 	return { meta, objetivos, estados: estados.map((l) => normalizar(l.nombre).trim()), ciudad };
 }
@@ -191,8 +192,10 @@ export function pruebaOperacion(texto: string): boolean {
 export function evidenciaPorEmpresa(
 	filas: { id: number; empresa_id: number; descripcion: string }[],
 	objetivos: LugarResuelto[],
-	estados: string[]
+	estados: string[],
+	mapa: Mapa = MAPA_BASE
 ): Map<string, EvidenciaEmpresa> {
+	const { evidenciaLugar, estadosDeMencion, esMencionGenerica, nombreDe } = mapa;
 	const out = new Map<string, EvidenciaEmpresa>();
 	// Orden de preferencia de la evidencia de una empresa: prueba operación, menciona un campo o bloque concreto, nivel.
 	const peso = (e: EvidenciaEmpresa) => (e.opera ? 100 : 0) + (e.especifico ? 10 : 0) + RANGO[e.nivel];
@@ -233,8 +236,14 @@ export function evidenciaPorEmpresa(
 }
 
 /** Plan completo: en modo experiencia lee las experiencias que PUEDEN probar el lugar (prefiltro en SQL). */
-export async function planificarLugar(sql: Sql, texto: string): Promise<PlanLugar> {
-	const { meta, objetivos, estados, ciudad } = clasificarLugar(texto);
+export async function planificarLugar(
+	sql: Sql,
+	texto: string,
+	/** TASK-0041: mapa con ajustes y si la sede en los estados de la región cuenta (interruptor del configurador). */
+	opciones: { mapa?: Mapa; sedeRegion?: boolean } = {}
+): Promise<PlanLugar> {
+	const mapa = opciones.mapa ?? MAPA_BASE;
+	const { meta, objetivos, estados, ciudad } = clasificarLugar(texto, mapa);
 	if (meta.modo === 'ambiguo' || meta.modo === 'pendiente') return { meta, acepta: null, evidencia: null, ids: null };
 	if (meta.modo === 'sede') {
 		const enSede = (row: { city_name?: string | null; state_name?: string | null }) => {
@@ -245,7 +254,7 @@ export async function planificarLugar(sql: Sql, texto: string): Promise<PlanLuga
 		};
 		return { meta, acepta: enSede, evidencia: null, ids: null, sede: { estados, ciudad } };
 	}
-	const frases = [...new Set(objetivos.flatMap(frasesObjetivo))];
+	const frases = [...new Set(objetivos.flatMap((o) => mapa.frasesObjetivo(o)))];
 	// Las frases solo tienen [a-z0-9 ]: se pueden unir en una expresión regular sin escapar.
 	const patron = ' (' + frases.join('|') + ') ';
 	const filas = await sql<{ id: number; empresa_id: number; descripcion: string }[]>`
@@ -257,12 +266,12 @@ export async function planificarLugar(sql: Sql, texto: string): Promise<PlanLuga
 			and (' ' || regexp_replace(lower(unaccent(ex.descripcion)), '[^a-z0-9]+', ' ', 'g') || ' ') ~ ${patron}
 		order by ex.id
 	`;
-	const evidencia = evidenciaPorEmpresa(filas, objetivos, estados);
+	const evidencia = evidenciaPorEmpresa(filas, objetivos, estados, mapa);
 	meta.empresas_con_evidencia = evidencia.size;
 	// Región: también la sede en los estados de sus campos (decisión del propietario, 2026-12-18). Con un estado explícito
 	// («la Faja en Monagas») solo ese estado. El Lago también suma la sede en Zulia (decisión del propietario, 2026-12-21,
 	// sobre los casos C04 y C20 del catálogo); igual que en las demás regiones, va aparte y no cuenta como trabajo allí.
-	const regiones = objetivos.filter((o) => o.tipo === 'region');
+	const regiones = opciones.sedeRegion === false ? [] : objetivos.filter((o) => o.tipo === 'region');
 	const nombres = [...new Set(regiones.flatMap((o) => o.estados))].filter((e) => !estados.length || estados.includes(normalizar(e).trim()));
 	const sedeRegion = nombres.length ? { estados: nombres.map((e) => normalizar(e).trim()), nombres, region: regiones.map((o) => o.nombre).join(' y ') } : null;
 	const sedeEn = (row: { state_name?: string | null }) => {

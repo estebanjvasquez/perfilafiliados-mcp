@@ -220,7 +220,30 @@ const GRUPOS_AMBIGUOS: { base: string; ids: string[]; conContexto?: boolean; exc
 
 const ESTADOS = ['amazonas', 'anzoategui', 'apure', 'aragua', 'barinas', 'bolivar', 'carabobo', 'cojedes', 'delta amacuro', 'distrito capital', 'falcon', 'guarico', 'la guaira', 'lara', 'merida', 'miranda', 'monagas', 'nueva esparta', 'portuguesa', 'sucre', 'tachira', 'trujillo', 'yaracuy', 'zulia'];
 
-// ── Índices ──────────────────────────────────────────────────────────────────────────────────────
+// ── Ajustes del configurador (TASK-0041) ─────────────────────────────────────────────────────────
+// El administrador ajusta el mapa desde el panel (perfil de prueba de CIRA). Los ajustes se suman al catálogo del código;
+// nunca lo reemplazan. Sin ajustes, `crearMapa()` es exactamente el mapa de TASK-0040.
+export interface AjustesMapa {
+	/** Huella de los ajustes (la arma quien los carga); se suma a la versión del catálogo. */
+	version?: string;
+	/** Frase extra de un registro (VE-xxx) o de una región (region:Lago). `consulta`: solo cuando el usuario la escribe; `texto`: solo en experiencias. */
+	alias?: { destino: string; frase: string; uso?: 'consulta' | 'texto' | 'ambos' }[];
+	/** Frase que, en una experiencia, prueba el registro o la región aunque no nombre el lugar (empresa mixta, planta). */
+	complementos?: { destino: string; frase: string }[];
+	/** Frases que nunca son un lugar («Rafael Urdaneta», «faja transportadora»). */
+	excluir?: string[];
+	/** Si el nombre del registro basta o necesita una palabra de contexto («campo», «bloque»...). */
+	modo?: { destino: string; modo: 'nombre' | 'contexto' }[];
+	/** Registros nuevos (campos, bloques, instalaciones). */
+	registros?: { id: string; region: string; estados: string[]; tipo: string; nombre: string; alias?: string[]; contexto?: string; modo?: 'nombre' | 'contexto' }[];
+	/** Regiones nuevas («Costa Afuera»). */
+	regiones?: { clave: string; nombre: string; consulta: string[]; frases?: string[]; estados?: string[] }[];
+	/** Estados cuya sede cuenta para una región (reemplaza los que salen de sus registros). */
+	estados_sede?: { region: string; estados: string[] }[];
+	/** Registros que dejan de contar (por id). */
+	desactivar?: string[];
+}
+
 interface Termino {
 	frase: string; // normalizada, sin espacios en los extremos
 	id: string; // VE-xxx, «region:Faja», «grupo:tia juana»
@@ -228,50 +251,7 @@ interface Termino {
 	contexto: string[];
 	complemento: boolean;
 }
-const registroPorId = new Map(REGISTROS.map((r) => [r.id, r]));
-const reglaDe = (r: RegistroCatalogo): Regla => REGLAS[r.id] ?? { modo: 'contexto' };
 
-function terminosDeTexto(): { terminos: Termino[]; excluir: string[] } {
-	const terminos: Termino[] = [];
-	const excluir = new Set<string>();
-	for (const r of REGISTROS) {
-		const g = reglaDe(r);
-		const ctx = [...(CTX_POR_TIPO[r.tipo] ?? CTX_CAMPO), ...(g.contexto ?? [])];
-		const conCtx = new Set((ALIAS_CON_CONTEXTO[r.id] ?? []).map(n));
-		for (const f of [r.nombre, ...r.alias, ...(g.frases ?? [])]) {
-			const frase = n(f);
-			terminos.push({ frase, id: r.id, modo: conCtx.has(frase) ? 'contexto' : g.modo, contexto: ctx, complemento: false });
-		}
-		for (const f of g.complemento ?? []) terminos.push({ frase: n(f), id: r.id, modo: 'nombre', contexto: ctx, complemento: true });
-		for (const e of g.excluir ?? []) excluir.add(n(e));
-	}
-	for (const [clave, reg] of Object.entries(REGIONES)) {
-		const id = 'region:' + clave;
-		for (const f of reg.frases) terminos.push({ frase: n(f), id, modo: 'nombre', contexto: [], complemento: false });
-		for (const f of reg.conContexto?.frases ?? []) terminos.push({ frase: n(f), id, modo: 'contexto', contexto: reg.conContexto!.contexto, complemento: false });
-		for (const f of reg.complemento ?? []) terminos.push({ frase: n(f), id, modo: 'nombre', contexto: [], complemento: true });
-		for (const e of reg.excluir ?? []) excluir.add(n(e));
-	}
-	for (const g of GRUPOS_AMBIGUOS) for (const e of g.excluir ?? []) excluir.add(n(e));
-	for (const g of GRUPOS_AMBIGUOS) terminos.push({ frase: g.base, id: 'grupo:' + g.base, modo: g.conContexto ? 'contexto' : 'nombre', contexto: g.conContexto ? [...CTX_CAMPO, 'lago', 'tierra', 'ue', 'up'] : [], complemento: false });
-	// Más largas primero: «tia juana lago» gana sobre «tia juana»; «faja del orinoco» sobre «faja».
-	terminos.sort((a, b) => b.frase.length - a.frase.length);
-	return { terminos, excluir: [...excluir].sort((a, b) => b.length - a.length) };
-}
-const INDICE_TEXTO = terminosDeTexto();
-
-/** Región de un id (registro, región o grupo). Los grupos ambiguos sin región única devuelven null. */
-export function regionDe(id: string): string | null {
-	if (id.startsWith('region:')) return id.slice(7);
-	if (id.startsWith('grupo:')) {
-		const g = GRUPOS_AMBIGUOS.find((x) => 'grupo:' + x.base === id);
-		const rs = new Set((g?.ids ?? []).map((i) => registroPorId.get(i)?.region));
-		return rs.size === 1 ? [...rs][0] ?? null : null;
-	}
-	return registroPorId.get(id)?.region ?? null;
-}
-
-// ── 2. Evidencia en textos de experiencia ────────────────────────────────────────────────────────
 export interface MencionLugar {
 	id: string; // VE-xxx | region:X | grupo:x
 	frase: string; // la frase encontrada (normalizada)
@@ -279,33 +259,6 @@ export interface MencionLugar {
 	complemento: boolean;
 	posicion: number;
 }
-/** Todos los lugares que un texto menciona con evidencia suficiente (sin solaparse: gana la frase más larga). */
-export function lugaresEnTexto(texto: string): MencionLugar[] {
-	let t = normalizar(texto);
-	for (const e of INDICE_TEXTO.excluir) t = t.split(' ' + e + ' ').join(' # '.padEnd(e.length + 2, ' '));
-	const ocupado: [number, number][] = [];
-	const libre = (a: number, b: number) => ocupado.every(([x, y]) => b <= x || a >= y);
-	const out: MencionLugar[] = [];
-	for (const term of INDICE_TEXTO.terminos) {
-		const aguja = ' ' + term.frase + ' ';
-		let desde = 0;
-		for (;;) {
-			const i = t.indexOf(aguja, desde);
-			if (i < 0) break;
-			desde = i + 1;
-			const a = i + 1, b = i + 1 + term.frase.length;
-			if (!libre(a, b)) continue;
-			if (term.modo === 'contexto') {
-				if (!tieneContexto(t.slice(0, i).trim().split(' '), term.contexto)) continue;
-			}
-			ocupado.push([a, b]);
-			out.push({ id: term.id, frase: term.frase, nivel: term.id.startsWith('grupo:') ? 'sin_precisar' : 'exacto', complemento: term.complemento, posicion: a });
-		}
-	}
-	return out.sort((x, y) => x.posicion - y.posicion);
-}
-
-// ── 1. Lugar que pide el usuario ─────────────────────────────────────────────────────────────────
 export interface LugarResuelto {
 	tipo: 'region' | 'registro' | 'grupo' | 'estado' | 'area_faja' | 'pendiente';
 	id: string; // region:Faja | VE-xxx | grupo:tia juana | estado:monagas | area:junin | pendiente:zuata principal
@@ -322,54 +275,21 @@ export interface ResolucionLugar {
 	ambiguos: { texto: string; opciones: { id: string; nombre: string }[] }[];
 	version: string;
 }
+export interface EvidenciaLugar {
+	coincide: boolean;
+	nivel: 'exacto' | 'region' | 'sin_precisar' | null;
+	menciones: MencionLugar[];
+}
 
 /** Nombre oficial con tildes de cada estado (las claves están normalizadas). */
 const CON_TILDE: Record<string, string> = { anzoategui: 'Anzoátegui', bolivar: 'Bolívar', falcon: 'Falcón', guarico: 'Guárico', merida: 'Mérida', tachira: 'Táchira' };
 const NOMBRE_ESTADO: Record<string, string> = Object.fromEntries(ESTADOS.map((e) => [e, CON_TILDE[e] ?? e.replace(/\b\w/g, (c) => c.toUpperCase())]));
-const estadosDeRegion = (clave: string) => [...new Set(REGISTROS.filter((r) => r.region === clave).flatMap((r) => r.estados))];
-const ESTADOS_AREA_FAJA: Record<string, string[]> = { boyaca: ['Guárico'], junin: ['Guárico', 'Anzoátegui'], ayacucho: ['Anzoátegui'], carabobo: ['Anzoátegui', 'Monagas'] };
-
-interface EntradaConsulta { frase: string; lugar: Omit<LugarResuelto, 'texto' | 'corregido'>; tolerante: boolean }
-function entradasDeConsulta(): EntradaConsulta[] {
-	const e: EntradaConsulta[] = [];
-	for (const [clave, reg] of Object.entries(REGIONES))
-		for (const f of reg.consulta) e.push({ frase: n(f), lugar: { tipo: 'region', id: 'region:' + clave, nombre: reg.nombre, estados: estadosDeRegion(clave) }, tolerante: true });
-	for (const r of REGISTROS) {
-		const g = reglaDe(r);
-		const complementos = new Set((g.complemento ?? []).map(n));
-		for (const f of [r.nombre, ...r.alias, ...(g.frases ?? []), ...(g.complemento ?? [])]) {
-			const frase = n(f);
-			// En la consulta, los nombres que piden contexto en los textos solo se leen con «campo», «bloque», etc.
-			// Los complementos (METOR, FertiNitro) son nombres propios inequívocos; «Jose» suelto también (decisión 3).
-			const suelto = complementos.has(frase) || (ALIAS_SUELTOS_EN_CONSULTA[r.id] ?? []).includes(frase);
-			const conCtx = !suelto && (g.modo === 'contexto' || (ALIAS_CON_CONTEXTO[r.id] ?? []).includes(frase));
-			const lugar = { tipo: 'registro' as const, id: r.id, nombre: r.nombre, estados: r.estados, ...(r.contexto ? { nota: r.contexto } : {}) };
-			if (!conCtx) e.push({ frase, lugar, tolerante: frase.length >= 5 });
-			for (const c of [...(CTX_POR_TIPO[r.tipo] ?? CTX_CAMPO), ...(g.contexto ?? [])]) e.push({ frase: c + ' ' + frase, lugar, tolerante: false });
-		}
-	}
-	for (const g of GRUPOS_AMBIGUOS) {
-		const opciones = g.ids.map((id) => ({ id, nombre: registroPorId.get(id)!.nombre }));
-		e.push({ frase: g.base, lugar: { tipo: 'grupo', id: 'grupo:' + g.base, nombre: g.base.replace(/\b\w/g, (c) => c.toUpperCase()), estados: ['Zulia'], opciones }, tolerante: false });
-	}
-	for (const a of AREAS_FAJA)
-		for (const c of ['bloque', 'area', 'division'])
-			e.push({ frase: c + ' ' + a, lugar: { tipo: 'area_faja', id: 'area:' + a, nombre: 'Área ' + a.replace(/\b\w/g, (x) => x.toUpperCase()) + ' (Faja)', estados: ESTADOS_AREA_FAJA[a] }, tolerante: false });
-	for (const a of ['boyaca', 'junin', 'ayacucho'])
-		e.push({ frase: a, lugar: { tipo: 'area_faja', id: 'area:' + a, nombre: 'Área ' + a.replace(/\b\w/g, (x) => x.toUpperCase()) + ' (Faja)', estados: ESTADOS_AREA_FAJA[a] }, tolerante: false });
-	for (const s of ESTADOS) {
-		const lugar = { tipo: 'estado' as const, id: 'estado:' + s, nombre: NOMBRE_ESTADO[s], estados: [NOMBRE_ESTADO[s]] };
-		e.push({ frase: 'estado ' + s, lugar, tolerante: false }, { frase: 'edo ' + s, lugar, tolerante: false });
-		if (s !== 'carabobo') e.push({ frase: s, lugar, tolerante: s.length >= 6 });
-	}
-	for (const p of PENDIENTES)
-		e.push({ frase: n(p.nombre), lugar: { tipo: 'pendiente', id: 'pendiente:' + n(p.nombre), nombre: p.nombre, estados: [], nota: p.razon }, tolerante: false });
-	e.push({ frase: 'zuata', lugar: { tipo: 'region', id: 'region:Faja', nombre: REGIONES.Faja.nombre, estados: estadosDeRegion('Faja'), nota: 'Zuata: zona de la Faja (área Junín); el campo Zuata Principal está pendiente de reconciliar' }, tolerante: false });
-	return e.sort((a, b) => b.frase.length - a.frase.length);
+/** Nombre oficial de un estado escrito con o sin tildes; null si no es un estado. */
+export function nombreEstado(s: string): string | null {
+	return NOMBRE_ESTADO[n(s)] ?? null;
 }
-const ENTRADAS_CONSULTA = entradasDeConsulta();
-/** Frases que en la consulta tampoco son lugares del catálogo («San José», «faja transportadora»). */
-const EXCLUIR_CONSULTA = INDICE_TEXTO.excluir.map((e) => e.split(' '));
+export const ESTADOS_VENEZUELA: readonly string[] = ESTADOS.map((e) => NOMBRE_ESTADO[e]);
+const ESTADOS_AREA_FAJA: Record<string, string[]> = { boyaca: ['Guárico'], junin: ['Guárico', 'Anzoátegui'], ayacucho: ['Anzoátegui'], carabobo: ['Anzoátegui', 'Monagas'] };
 
 /** Distancia de edición con transposición, cortada en 2. */
 function distancia(a: string, b: string): number {
@@ -391,123 +311,351 @@ function seParece(palabra: string, frase: string): boolean {
 	return palabra.length >= 5 && frase.length >= 5 && palabra[0] === frase[0] && distancia(palabra, frase) === 1;
 }
 
-export function resolverLugar(consulta: string): ResolucionLugar {
-	const t = normalizar(consulta);
-	const palabras = t.trim().split(' ').filter(Boolean);
-	const usadas = new Array(palabras.length).fill(false);
-	const lugares: LugarResuelto[] = [];
-	const ambiguos: ResolucionLugar['ambiguos'] = [];
-	const agregar = (l: LugarResuelto) => { if (!lugares.some((x) => x.id === l.id)) lugares.push(l); };
-
-	for (const ex of EXCLUIR_CONSULTA)
-		for (let i = 0; i + ex.length <= palabras.length; i++)
-			if (palabras.slice(i, i + ex.length).join(' ') === ex.join(' ')) usadas.fill(true, i, i + ex.length);
-	// Frases exactas (más largas primero), sin solaparse.
-	for (const en of ENTRADAS_CONSULTA) {
-		const largo = en.frase.split(' ').length;
-		for (let i = 0; i + largo <= palabras.length; i++) {
-			if (usadas.slice(i, i + largo).some(Boolean)) continue;
-			if (palabras.slice(i, i + largo).join(' ') !== en.frase) continue;
-			usadas.fill(true, i, i + largo);
-			agregar({ ...en.lugar, texto: en.frase });
-		}
-	}
-	// «Carabobo» sin «estado» ni «bloque»: estado o área de la Faja (C08, C09). «Centro» suelto no se resuelve (C07).
-	palabras.forEach((p, i) => {
-		if (usadas[i] || p !== 'carabobo') return;
-		usadas[i] = true;
-		ambiguos.push({ texto: 'carabobo', opciones: [{ id: 'estado:carabobo', nombre: 'Estado Carabobo' }, { id: 'area:carabobo', nombre: 'Área Carabobo (Faja)' }] });
-	});
-	// Erratas, palabra por palabra.
-	palabras.forEach((p, i) => {
-		if (usadas[i] || p.length < 4) return;
-		const en = ENTRADAS_CONSULTA.find((x) => x.tolerante && seParece(p, x.frase));
-		if (!en) return;
-		usadas[i] = true;
-		agregar({ ...en.lugar, texto: p, corregido: en.frase });
-	});
-	for (const l of lugares) if (l.tipo === 'grupo' && l.opciones) ambiguos.push({ texto: l.texto, opciones: l.opciones });
-	return { lugares, ambiguos, version: CATALOGO_VERSION };
+export interface Mapa {
+	version: string;
+	resolverLugar(consulta: string): ResolucionLugar;
+	lugaresEnTexto(texto: string): MencionLugar[];
+	evidenciaLugar(texto: string, objetivo: LugarResuelto): EvidenciaLugar;
+	frasesObjetivo(objetivo: LugarResuelto): string[];
+	estadosDeMencion(id: string): string[];
+	nombreDe(id: string): string;
+	esMencionGenerica(m: MencionLugar): boolean;
+	regionDe(id: string): string | null;
+	/** Ids y nombres que el configurador puede ajustar (registros y regiones). */
+	inventario(): { registros: { id: string; nombre: string; region: string; estados: string[]; tipo: string }[]; regiones: { id: string; nombre: string; estados: string[] }[] };
 }
 
-// ── Evidencia contra un objetivo resuelto ────────────────────────────────────────────────────────
-export interface EvidenciaLugar {
-	coincide: boolean;
-	nivel: 'exacto' | 'region' | 'sin_precisar' | null;
-	menciones: MencionLugar[];
-}
-/** ¿El texto de una experiencia prueba trabajo en el lugar pedido? Una región la prueba cualquiera de sus registros. */
-export function evidenciaLugar(texto: string, objetivo: LugarResuelto): EvidenciaLugar {
-	const ms = lugaresEnTexto(texto);
-	const ok = (nivel: EvidenciaLugar['nivel'], sel: MencionLugar[]) => ({ coincide: sel.length > 0, nivel: sel.length ? nivel : null, menciones: sel });
-	switch (objetivo.tipo) {
-		case 'registro': {
-			const exact = ms.filter((m) => m.id === objetivo.id);
-			if (exact.length) return ok('exacto', exact);
-			const grupo = GRUPOS_AMBIGUOS.find((g) => g.ids.includes(objetivo.id));
-			return ok('sin_precisar', grupo ? ms.filter((m) => m.id === 'grupo:' + grupo.base) : []);
-		}
-		case 'grupo': {
-			const g = GRUPOS_AMBIGUOS.find((x) => 'grupo:' + x.base === objetivo.id)!;
-			const exact = ms.filter((m) => g.ids.includes(m.id));
-			return exact.length ? ok('exacto', exact) : ok('sin_precisar', ms.filter((m) => m.id === objetivo.id));
-		}
-		case 'region': {
-			const clave = objetivo.id.slice(7);
-			return ok('region', ms.filter((m) => regionDe(m.id) === clave));
-		}
-		case 'area_faja': {
-			const a = objetivo.id.slice(5);
-			return ok('exacto', ms.filter((m) => m.id === 'region:Faja' && m.frase === a || (regionDe(m.id) === 'Faja' && n(registroPorId.get(m.id)?.contexto ?? '').includes(a)) || n(registroPorId.get(m.id)?.nombre ?? '').startsWith(a)));
-		}
-		default:
-			// Estados y pendientes no se prueban con experiencias: la sede no acredita trabajo (C02, C19).
-			return { coincide: false, nivel: null, menciones: [] };
+const lista = <T>(x: T[] | undefined | null): T[] => (Array.isArray(x) ? x : []);
+
+/** Mapa del catálogo con los ajustes aplicados. Sin ajustes, es el mapa de TASK-0040. */
+export function crearMapa(aj: AjustesMapa = {}): Mapa {
+	// ── Datos combinados ──
+	const desactivados = new Set(lista(aj.desactivar));
+	const nuevos: RegistroCatalogo[] = lista(aj.registros).map((r) => ({
+		id: r.id,
+		region: r.region,
+		estados: lista(r.estados).map((e) => nombreEstado(e) ?? e),
+		actividad: '',
+		tipo: r.tipo,
+		nombre: r.nombre,
+		alias: lista(r.alias),
+		contexto: r.contexto ?? '',
+		fuentes: ['Configurador del buscador'],
+	}));
+	const registros = [...REGISTROS, ...nuevos].filter((r) => !desactivados.has(r.id));
+	const registroPorId = new Map(registros.map((r) => [r.id, r]));
+
+	const reglas: Record<string, Regla> = {};
+	for (const [id, g] of Object.entries(REGLAS)) reglas[id] = { ...g, frases: [...(g.frases ?? [])], complemento: [...(g.complemento ?? [])] };
+	for (const r of lista(aj.registros)) if (r.modo) reglas[r.id] = { ...(reglas[r.id] ?? { modo: r.modo }), modo: r.modo };
+	for (const m of lista(aj.modo)) if (registroPorId.has(m.destino)) reglas[m.destino] = { ...(reglas[m.destino] ?? { modo: m.modo }), modo: m.modo };
+	const reglaDe = (r: RegistroCatalogo): Regla => reglas[r.id] ?? { modo: 'contexto' };
+
+	const regiones: Record<string, Region> = {};
+	for (const [k, r] of Object.entries(REGIONES))
+		regiones[k] = { ...r, frases: [...r.frases], consulta: [...r.consulta], complemento: [...(r.complemento ?? [])], excluir: [...(r.excluir ?? [])] };
+	const estadosExtraRegion: Record<string, string[]> = {};
+	for (const r of lista(aj.regiones)) {
+		if (!r.clave || regiones[r.clave]) continue;
+		regiones[r.clave] = { nombre: r.nombre, frases: lista(r.frases), consulta: lista(r.consulta), complemento: [], excluir: [] };
+		estadosExtraRegion[r.clave] = lista(r.estados).map((e) => nombreEstado(e) ?? e);
 	}
+
+	// Alias en consulta solamente (por destino): no prueban trabajo en los textos.
+	const soloConsulta: Record<string, string[]> = {};
+	// Alias solo para textos de experiencia: no se leen en la consulta.
+	const soloTexto: Record<string, Set<string>> = {};
+	for (const a of lista(aj.alias)) {
+		const uso = a.uso ?? 'ambos';
+		const frase = String(a.frase ?? '').trim();
+		if (!frase) continue;
+		if (a.destino.startsWith('region:')) {
+			const reg = regiones[a.destino.slice(7)];
+			if (!reg) continue;
+			if (uso !== 'texto') reg.consulta.push(frase);
+			if (uso !== 'consulta') reg.frases.push(frase);
+		} else if (registroPorId.has(a.destino)) {
+			if (uso === 'consulta') (soloConsulta[a.destino] ??= []).push(frase);
+			else {
+				const g = (reglas[a.destino] ??= { modo: 'contexto' });
+				g.frases = [...(g.frases ?? []), frase];
+			}
+			if (uso === 'texto') (soloTexto[a.destino] ??= new Set()).add(n(frase));
+		}
+	}
+	for (const c of lista(aj.complementos)) {
+		const frase = String(c.frase ?? '').trim();
+		if (!frase) continue;
+		if (c.destino.startsWith('region:')) regiones[c.destino.slice(7)]?.complemento?.push(frase);
+		else if (registroPorId.has(c.destino)) {
+			const g = (reglas[c.destino] ??= { modo: 'contexto' });
+			g.complemento = [...(g.complemento ?? []), frase];
+		}
+	}
+	const excluirExtra = lista(aj.excluir).map((e) => String(e ?? '').trim()).filter(Boolean);
+	const estadosSede: Record<string, string[]> = {};
+	for (const e of lista(aj.estados_sede)) if (regiones[e.region]) estadosSede[e.region] = lista(e.estados).map((x) => nombreEstado(x) ?? x);
+
+	const version = CATALOGO_VERSION + (aj.version ? '+' + aj.version : '');
+
+	// ── Índices ──
+	function terminosDeTexto(): { terminos: Termino[]; excluir: string[] } {
+		const terminos: Termino[] = [];
+		const excluir = new Set<string>();
+		for (const r of registros) {
+			const g = reglaDe(r);
+			const ctx = [...(CTX_POR_TIPO[r.tipo] ?? CTX_CAMPO), ...(g.contexto ?? [])];
+			const conCtx = new Set((ALIAS_CON_CONTEXTO[r.id] ?? []).map(n));
+			for (const f of [r.nombre, ...r.alias, ...(g.frases ?? [])]) {
+				const frase = n(f);
+				terminos.push({ frase, id: r.id, modo: conCtx.has(frase) ? 'contexto' : g.modo, contexto: ctx, complemento: false });
+			}
+			for (const f of g.complemento ?? []) terminos.push({ frase: n(f), id: r.id, modo: 'nombre', contexto: ctx, complemento: true });
+			for (const e of g.excluir ?? []) excluir.add(n(e));
+		}
+		for (const [clave, reg] of Object.entries(regiones)) {
+			const id = 'region:' + clave;
+			for (const f of reg.frases) terminos.push({ frase: n(f), id, modo: 'nombre', contexto: [], complemento: false });
+			for (const f of reg.conContexto?.frases ?? []) terminos.push({ frase: n(f), id, modo: 'contexto', contexto: reg.conContexto!.contexto, complemento: false });
+			for (const f of reg.complemento ?? []) terminos.push({ frase: n(f), id, modo: 'nombre', contexto: [], complemento: true });
+			for (const e of reg.excluir ?? []) excluir.add(n(e));
+		}
+		for (const g of GRUPOS_AMBIGUOS) for (const e of g.excluir ?? []) excluir.add(n(e));
+		for (const e of excluirExtra) excluir.add(n(e));
+		for (const g of GRUPOS_AMBIGUOS) {
+			if (g.ids.every((id) => !registroPorId.has(id))) continue;
+			terminos.push({ frase: g.base, id: 'grupo:' + g.base, modo: g.conContexto ? 'contexto' : 'nombre', contexto: g.conContexto ? [...CTX_CAMPO, 'lago', 'tierra', 'ue', 'up'] : [], complemento: false });
+		}
+		// Más largas primero: «tia juana lago» gana sobre «tia juana»; «faja del orinoco» sobre «faja».
+		const vistos = new Set<string>();
+		const unicos = terminos.filter((t) => t.frase && !vistos.has(t.id + '|' + t.frase + '|' + t.complemento) && vistos.add(t.id + '|' + t.frase + '|' + t.complemento));
+		unicos.sort((a, b) => b.frase.length - a.frase.length);
+		return { terminos: unicos, excluir: [...excluir].filter(Boolean).sort((a, b) => b.length - a.length) };
+	}
+	const INDICE_TEXTO = terminosDeTexto();
+
+	/** Región de un id (registro, región o grupo). Los grupos ambiguos sin región única devuelven null. */
+	function regionDe(id: string): string | null {
+		if (id.startsWith('region:')) return id.slice(7);
+		if (id.startsWith('grupo:')) {
+			const g = GRUPOS_AMBIGUOS.find((x) => 'grupo:' + x.base === id);
+			const rs = new Set((g?.ids ?? []).map((i) => registroPorId.get(i)?.region).filter(Boolean));
+			return rs.size === 1 ? [...rs][0] ?? null : null;
+		}
+		return registroPorId.get(id)?.region ?? null;
+	}
+
+	// ── 2. Evidencia en textos de experiencia ──
+	/** Todos los lugares que un texto menciona con evidencia suficiente (sin solaparse: gana la frase más larga). */
+	function lugaresEnTexto(texto: string): MencionLugar[] {
+		let t = normalizar(texto);
+		for (const e of INDICE_TEXTO.excluir) t = t.split(' ' + e + ' ').join(' # '.padEnd(e.length + 2, ' '));
+		const ocupado: [number, number][] = [];
+		const libre = (a: number, b: number) => ocupado.every(([x, y]) => b <= x || a >= y);
+		const out: MencionLugar[] = [];
+		for (const term of INDICE_TEXTO.terminos) {
+			const aguja = ' ' + term.frase + ' ';
+			let desde = 0;
+			for (;;) {
+				const i = t.indexOf(aguja, desde);
+				if (i < 0) break;
+				desde = i + 1;
+				const a = i + 1, b = i + 1 + term.frase.length;
+				if (!libre(a, b)) continue;
+				if (term.modo === 'contexto') {
+					if (!tieneContexto(t.slice(0, i).trim().split(' '), term.contexto)) continue;
+				}
+				ocupado.push([a, b]);
+				out.push({ id: term.id, frase: term.frase, nivel: term.id.startsWith('grupo:') ? 'sin_precisar' : 'exacto', complemento: term.complemento, posicion: a });
+			}
+		}
+		return out.sort((x, y) => x.posicion - y.posicion);
+	}
+
+	// ── 1. Lugar que pide el usuario ──
+	const estadosDeRegion = (clave: string) =>
+		estadosSede[clave] ?? [...new Set([...(estadosExtraRegion[clave] ?? []), ...registros.filter((r) => r.region === clave).flatMap((r) => r.estados)])];
+
+	interface EntradaConsulta { frase: string; lugar: Omit<LugarResuelto, 'texto' | 'corregido'>; tolerante: boolean }
+	function entradasDeConsulta(): EntradaConsulta[] {
+		const e: EntradaConsulta[] = [];
+		for (const [clave, reg] of Object.entries(regiones))
+			for (const f of reg.consulta) e.push({ frase: n(f), lugar: { tipo: 'region', id: 'region:' + clave, nombre: reg.nombre, estados: estadosDeRegion(clave) }, tolerante: true });
+		for (const r of registros) {
+			const g = reglaDe(r);
+			const complementos = new Set((g.complemento ?? []).map(n));
+			const textos = soloTexto[r.id] ?? new Set<string>();
+			for (const f of [r.nombre, ...r.alias, ...(g.frases ?? []), ...(g.complemento ?? []), ...(soloConsulta[r.id] ?? [])]) {
+				const frase = n(f);
+				if (textos.has(frase)) continue;
+				// En la consulta, los nombres que piden contexto en los textos solo se leen con «campo», «bloque», etc.
+				// Los complementos (METOR, FertiNitro) son nombres propios inequívocos; «Jose» suelto también (decisión 3).
+				const suelto = complementos.has(frase) || (ALIAS_SUELTOS_EN_CONSULTA[r.id] ?? []).includes(frase) || (soloConsulta[r.id] ?? []).map(n).includes(frase);
+				const conCtx = !suelto && (g.modo === 'contexto' || (ALIAS_CON_CONTEXTO[r.id] ?? []).includes(frase));
+				const lugar = { tipo: 'registro' as const, id: r.id, nombre: r.nombre, estados: r.estados, ...(r.contexto ? { nota: r.contexto } : {}) };
+				if (!conCtx) e.push({ frase, lugar, tolerante: frase.length >= 5 });
+				for (const c of [...(CTX_POR_TIPO[r.tipo] ?? CTX_CAMPO), ...(g.contexto ?? [])]) e.push({ frase: c + ' ' + frase, lugar, tolerante: false });
+			}
+		}
+		for (const g of GRUPOS_AMBIGUOS) {
+			const vivos = g.ids.filter((id) => registroPorId.has(id));
+			if (!vivos.length) continue;
+			const opciones = vivos.map((id) => ({ id, nombre: registroPorId.get(id)!.nombre }));
+			e.push({ frase: g.base, lugar: { tipo: 'grupo', id: 'grupo:' + g.base, nombre: g.base.replace(/\b\w/g, (c) => c.toUpperCase()), estados: ['Zulia'], opciones }, tolerante: false });
+		}
+		for (const a of AREAS_FAJA)
+			for (const c of ['bloque', 'area', 'division'])
+				e.push({ frase: c + ' ' + a, lugar: { tipo: 'area_faja', id: 'area:' + a, nombre: 'Área ' + a.replace(/\b\w/g, (x) => x.toUpperCase()) + ' (Faja)', estados: ESTADOS_AREA_FAJA[a] }, tolerante: false });
+		for (const a of ['boyaca', 'junin', 'ayacucho'])
+			e.push({ frase: a, lugar: { tipo: 'area_faja', id: 'area:' + a, nombre: 'Área ' + a.replace(/\b\w/g, (x) => x.toUpperCase()) + ' (Faja)', estados: ESTADOS_AREA_FAJA[a] }, tolerante: false });
+		for (const s of ESTADOS) {
+			const lugar = { tipo: 'estado' as const, id: 'estado:' + s, nombre: NOMBRE_ESTADO[s], estados: [NOMBRE_ESTADO[s]] };
+			e.push({ frase: 'estado ' + s, lugar, tolerante: false }, { frase: 'edo ' + s, lugar, tolerante: false });
+			if (s !== 'carabobo') e.push({ frase: s, lugar, tolerante: s.length >= 6 });
+		}
+		for (const p of PENDIENTES)
+			e.push({ frase: n(p.nombre), lugar: { tipo: 'pendiente', id: 'pendiente:' + n(p.nombre), nombre: p.nombre, estados: [], nota: p.razon }, tolerante: false });
+		if (regiones.Faja)
+			e.push({ frase: 'zuata', lugar: { tipo: 'region', id: 'region:Faja', nombre: regiones.Faja.nombre, estados: estadosDeRegion('Faja'), nota: 'Zuata: zona de la Faja (área Junín); el campo Zuata Principal está pendiente de reconciliar' }, tolerante: false });
+		return e.filter((x) => x.frase).sort((a, b) => b.frase.length - a.frase.length);
+	}
+	const ENTRADAS_CONSULTA = entradasDeConsulta();
+	/** Frases que en la consulta tampoco son lugares del catálogo («San José», «faja transportadora»). */
+	const EXCLUIR_CONSULTA = INDICE_TEXTO.excluir.map((e) => e.split(' '));
+
+	function resolverLugar(consulta: string): ResolucionLugar {
+		const t = normalizar(consulta);
+		const palabras = t.trim().split(' ').filter(Boolean);
+		const usadas = new Array(palabras.length).fill(false);
+		const lugares: LugarResuelto[] = [];
+		const ambiguos: ResolucionLugar['ambiguos'] = [];
+		const agregar = (l: LugarResuelto) => { if (!lugares.some((x) => x.id === l.id)) lugares.push(l); };
+
+		for (const ex of EXCLUIR_CONSULTA)
+			for (let i = 0; i + ex.length <= palabras.length; i++)
+				if (palabras.slice(i, i + ex.length).join(' ') === ex.join(' ')) usadas.fill(true, i, i + ex.length);
+		// Frases exactas (más largas primero), sin solaparse.
+		for (const en of ENTRADAS_CONSULTA) {
+			const largo = en.frase.split(' ').length;
+			for (let i = 0; i + largo <= palabras.length; i++) {
+				if (usadas.slice(i, i + largo).some(Boolean)) continue;
+				if (palabras.slice(i, i + largo).join(' ') !== en.frase) continue;
+				usadas.fill(true, i, i + largo);
+				agregar({ ...en.lugar, texto: en.frase });
+			}
+		}
+		// «Carabobo» sin «estado» ni «bloque»: estado o área de la Faja (C08, C09). «Centro» suelto no se resuelve (C07).
+		palabras.forEach((p, i) => {
+			if (usadas[i] || p !== 'carabobo') return;
+			usadas[i] = true;
+			ambiguos.push({ texto: 'carabobo', opciones: [{ id: 'estado:carabobo', nombre: 'Estado Carabobo' }, { id: 'area:carabobo', nombre: 'Área Carabobo (Faja)' }] });
+		});
+		// Erratas, palabra por palabra.
+		palabras.forEach((p, i) => {
+			if (usadas[i] || p.length < 4) return;
+			const en = ENTRADAS_CONSULTA.find((x) => x.tolerante && seParece(p, x.frase));
+			if (!en) return;
+			usadas[i] = true;
+			agregar({ ...en.lugar, texto: p, corregido: en.frase });
+		});
+		for (const l of lugares) if (l.tipo === 'grupo' && l.opciones) ambiguos.push({ texto: l.texto, opciones: l.opciones });
+		return { lugares, ambiguos, version };
+	}
+
+	// ── Evidencia contra un objetivo resuelto ──
+	/** ¿El texto de una experiencia prueba trabajo en el lugar pedido? Una región la prueba cualquiera de sus registros. */
+	function evidenciaLugar(texto: string, objetivo: LugarResuelto): EvidenciaLugar {
+		const ms = lugaresEnTexto(texto);
+		const ok = (nivel: EvidenciaLugar['nivel'], sel: MencionLugar[]) => ({ coincide: sel.length > 0, nivel: sel.length ? nivel : null, menciones: sel });
+		switch (objetivo.tipo) {
+			case 'registro': {
+				const exact = ms.filter((m) => m.id === objetivo.id);
+				if (exact.length) return ok('exacto', exact);
+				const grupo = GRUPOS_AMBIGUOS.find((g) => g.ids.includes(objetivo.id));
+				return ok('sin_precisar', grupo ? ms.filter((m) => m.id === 'grupo:' + grupo.base) : []);
+			}
+			case 'grupo': {
+				const g = GRUPOS_AMBIGUOS.find((x) => 'grupo:' + x.base === objetivo.id)!;
+				const exact = ms.filter((m) => g.ids.includes(m.id));
+				return exact.length ? ok('exacto', exact) : ok('sin_precisar', ms.filter((m) => m.id === objetivo.id));
+			}
+			case 'region': {
+				const clave = objetivo.id.slice(7);
+				return ok('region', ms.filter((m) => regionDe(m.id) === clave));
+			}
+			case 'area_faja': {
+				const a = objetivo.id.slice(5);
+				return ok('exacto', ms.filter((m) => m.id === 'region:Faja' && m.frase === a || (regionDe(m.id) === 'Faja' && n(registroPorId.get(m.id)?.contexto ?? '').includes(a)) || n(registroPorId.get(m.id)?.nombre ?? '').startsWith(a)));
+			}
+			default:
+				// Estados y pendientes no se prueban con experiencias: la sede no acredita trabajo (C02, C19).
+				return { coincide: false, nivel: null, menciones: [] };
+		}
+	}
+
+	// ── Apoyo para el filtro del Worker ──
+	/** ¿Este término (de un texto) puede probar el objetivo? Misma relación que usa evidenciaLugar. */
+	function terminoSirve(id: string, objetivo: LugarResuelto): boolean {
+		switch (objetivo.tipo) {
+			case 'registro': {
+				const g = GRUPOS_AMBIGUOS.find((x) => x.ids.includes(objetivo.id));
+				return id === objetivo.id || (!!g && id === 'grupo:' + g.base);
+			}
+			case 'grupo': {
+				const g = GRUPOS_AMBIGUOS.find((x) => 'grupo:' + x.base === objetivo.id);
+				return id === objetivo.id || (!!g && g.ids.includes(id));
+			}
+			case 'region':
+				return regionDe(id) === objetivo.id.slice(7);
+			case 'area_faja':
+				return regionDe(id) === 'Faja';
+			default:
+				return false;
+		}
+	}
+	return {
+		version,
+		resolverLugar,
+		lugaresEnTexto,
+		evidenciaLugar,
+		regionDe,
+		/**
+		 * Frases (normalizadas) que un texto debe contener para PODER probar el objetivo: sirven para prefiltrar en SQL.
+		 * La decisión final (contexto, exclusiones, frase más larga) la toma evidenciaLugar sobre el texto completo.
+		 */
+		frasesObjetivo: (objetivo) => [...new Set(INDICE_TEXTO.terminos.filter((t) => terminoSirve(t.id, objetivo)).map((t) => t.frase))],
+		/** Estados (normalizados) del registro de una mención; vacío para regiones y grupos sin registro único. */
+		estadosDeMencion: (id) => {
+			const r = registroPorId.get(id);
+			if (r) return r.estados.map(n);
+			if (id.startsWith('grupo:')) return ['zulia'];
+			return [];
+		},
+		/** Nombre legible de una mención (registro, región o grupo). */
+		nombreDe: (id) => {
+			if (id.startsWith('region:')) return regiones[id.slice(7)]?.nombre ?? id.slice(7);
+			if (id.startsWith('grupo:')) return id.slice(6).replace(/\b\w/g, (c) => c.toUpperCase()) + ' (sin precisar Tierra o Lago)';
+			return registroPorId.get(id)?.nombre ?? id;
+		},
+		/** ¿La mención es solo el nombre genérico de la región («la Faja», «Oriente»), sin campo, bloque, área ni empresa? */
+		esMencionGenerica: (m) => {
+			if (!m.id.startsWith('region:') || m.complemento) return false;
+			return (regiones[m.id.slice(7)]?.frases ?? []).map(n).includes(m.frase);
+		},
+		inventario: () => ({
+			registros: registros.map((r) => ({ id: r.id, nombre: r.nombre, region: r.region, estados: r.estados, tipo: r.tipo })),
+			regiones: Object.entries(regiones).map(([k, r]) => ({ id: 'region:' + k, nombre: r.nombre, estados: estadosDeRegion(k) })),
+		}),
+	};
 }
 
-// ── Apoyo para el filtro del Worker ──────────────────────────────────────────────────────────────
-/** ¿Este término (de un texto) puede probar el objetivo? Misma relación que usa evidenciaLugar. */
-function terminoSirve(id: string, objetivo: LugarResuelto): boolean {
-	switch (objetivo.tipo) {
-		case 'registro': {
-			const g = GRUPOS_AMBIGUOS.find((x) => x.ids.includes(objetivo.id));
-			return id === objetivo.id || (!!g && id === 'grupo:' + g.base);
-		}
-		case 'grupo': {
-			const g = GRUPOS_AMBIGUOS.find((x) => 'grupo:' + x.base === objetivo.id);
-			return id === objetivo.id || (!!g && g.ids.includes(id));
-		}
-		case 'region':
-			return regionDe(id) === objetivo.id.slice(7);
-		case 'area_faja':
-			return regionDe(id) === 'Faja';
-		default:
-			return false;
-	}
-}
-/**
- * Frases (normalizadas) que un texto debe contener para PODER probar el objetivo: sirven para prefiltrar en SQL.
- * La decisión final (contexto, exclusiones, frase más larga) la toma evidenciaLugar sobre el texto completo.
- */
-export function frasesObjetivo(objetivo: LugarResuelto): string[] {
-	return [...new Set(INDICE_TEXTO.terminos.filter((t) => terminoSirve(t.id, objetivo)).map((t) => t.frase))];
-}
-/** Estados (normalizados) del registro de una mención; vacío para regiones y grupos sin registro único. */
-export function estadosDeMencion(id: string): string[] {
-	const r = registroPorId.get(id);
-	if (r) return r.estados.map(n);
-	if (id.startsWith('grupo:')) return ['zulia'];
-	return [];
-}
-/** Nombre legible de una mención (registro, región o grupo). */
-export function nombreDe(id: string): string {
-	if (id.startsWith('region:')) return REGIONES[id.slice(7)]?.nombre ?? id.slice(7);
-	if (id.startsWith('grupo:')) return id.slice(6).replace(/\b\w/g, (c) => c.toUpperCase()) + ' (sin precisar Tierra o Lago)';
-	return registroPorId.get(id)?.nombre ?? id;
-}
-/** ¿La mención es solo el nombre genérico de la región («la Faja», «Oriente»), sin campo, bloque, área ni empresa? */
-export function esMencionGenerica(m: MencionLugar): boolean {
-	if (!m.id.startsWith('region:') || m.complemento) return false;
-	return (REGIONES[m.id.slice(7)]?.frases ?? []).map(n).includes(m.frase);
-}
+// ── Mapa base (sin ajustes): lo que usan producción y las pruebas de TASK-0040 ──
+export const MAPA_BASE: Mapa = crearMapa();
+export const resolverLugar = (consulta: string) => MAPA_BASE.resolverLugar(consulta);
+export const lugaresEnTexto = (texto: string) => MAPA_BASE.lugaresEnTexto(texto);
+export const evidenciaLugar = (texto: string, objetivo: LugarResuelto) => MAPA_BASE.evidenciaLugar(texto, objetivo);
+export const frasesObjetivo = (objetivo: LugarResuelto) => MAPA_BASE.frasesObjetivo(objetivo);
+export const estadosDeMencion = (id: string) => MAPA_BASE.estadosDeMencion(id);
+export const nombreDe = (id: string) => MAPA_BASE.nombreDe(id);
+export const esMencionGenerica = (m: MencionLugar) => MAPA_BASE.esMencionGenerica(m);
+export const regionDe = (id: string) => MAPA_BASE.regionDe(id);
