@@ -7,6 +7,7 @@ import { buildExplanations } from './search-explain';
 import { searchTwoGroups, EXPERIENCE_GROUP_LIMIT } from './two-groups';
 import { clasificarLugar, planificarLugar, esConsultaOperadoras, type PlanLugar, type EvidenciaEmpresa } from './lugares/filtro-lugar';
 import { cargarConfig, frasesEquivalentes, type ConfigBusqueda } from './config-busqueda';
+import { FILTROS_SCHEMA, prepararFiltros, filtrosAcotan, evidenciaFiltros, type FiltrosPreparados } from './filtros';
 
 /**
  * Fase MCP-3 (ver docs/taxonomia/plan_mcp_cira.md de PerfilAfiliadosCPV): `search_empresas` y
@@ -373,6 +374,9 @@ const SEARCH_INPUT = {
 					'true, en vez de buscar empresas devuelve el objeto de diagnóstico de expansión canónica ' +
 					'(término detectado, conceptos, CPVs, conteo de candidatos por señal) para "query".'
 			),
+	filtros: FILTROS_SCHEMA.optional().describe(
+		'TASK-0042: filtros obligatorios tipados (sede, sector, experiencia con lugar y años, ids). Se aplican antes de ordenar y cortar y nunca se relajan; campos desconocidos se rechazan. Sin este parámetro la búsqueda no cambia.'
+	),
 	perfil: z
 		.enum(['test'])
 		.optional()
@@ -387,8 +391,8 @@ export type BuscarArgs = z.infer<typeof SEARCH_OBJECT>;
  */
 export async function buscarEmpresas(env: Env, args: BuscarArgs, configForzada?: ConfigBusqueda | null) {
 	let { query } = args;
-	const { sector, ciudad, lugar, categoria_codigo, tipo_oferta, limit, resolvedPhrases, explain, grupos, debug, perfil } = args;
-	if (!query && !sector && !ciudad && !lugar && !categoria_codigo) {
+	const { sector, ciudad, lugar, categoria_codigo, tipo_oferta, limit, resolvedPhrases, explain, grupos, debug, perfil, filtros } = args;
+	if (!query && !sector && !ciudad && !lugar && !categoria_codigo && !filtrosAcotan(filtros)) {
 		return {
 			content: [
 				{
@@ -421,9 +425,12 @@ export async function buscarEmpresas(env: Env, args: BuscarArgs, configForzada?:
 		}
 	}
 
+	// TASK-0042: filtros obligatorios tipados, preparados al entrar al try (leen catálogos de la base).
+	let fx: FiltrosPreparados | null = null;
+
 	/** Filtros estructurados (sector/ciudad/categoria_codigo) - iguales para el filtro puro y para acotar el resultado fusionado. */
 	function structuredFilters() {
-		const conditions: ReturnType<typeof sql>[] = [];
+		const conditions: ReturnType<typeof sql>[] = [...(fx?.condiciones ?? [])];
 		if (sector) {
 			conditions.push(sql`exists (
 				select 1 from empresa_sector_service ess
@@ -450,14 +457,22 @@ export async function buscarEmpresas(env: Env, args: BuscarArgs, configForzada?:
 	}
 
 	/** TASK-0040: la respuesta con `lugar` es {resultados, lugar}; sin él, la lista de siempre. */
-	const responder = (resultados: unknown[], plan: PlanLugar | null, respaldo = false) => ({
-		content: [
-			{
-				type: 'text' as const,
-				text: JSON.stringify(lugar && plan ? { resultados, lugar: { ...plan.meta, respaldo } } : resultados, null, 2),
-			},
-		],
-	});
+	// TASK-0042: con `filtros`, la respuesta es {resultados, lugar?, filtros}; con `sin_ampliar`, el respaldo nacional
+	// del lugar se sustituye por cero empresas, y cada fila trae la experiencia que prueba el filtro.
+	const responder = async (resultados: unknown[], plan: PlanLugar | null, respaldo = false) => {
+		if (!fx) {
+			return {
+				content: [{ type: 'text' as const, text: JSON.stringify(lugar && plan ? { resultados, lugar: { ...plan.meta, respaldo } } : resultados, null, 2) }],
+			};
+		}
+		const evitado = respaldo && !!fx.filtros.sin_ampliar;
+		const filas = (evitado ? [] : resultados) as { id: number | string }[];
+		const ev = await evidenciaFiltros(sql, fx, filas.map((r) => r.id));
+		const conEv = filas.map((r) => (ev.has(String(r.id)) ? { ...r, filtro_evidencia: ev.get(String(r.id)) } : r));
+		const meta = { aplicados: fx.filtros, terminos: Object.fromEntries(Object.entries(fx.terminos).map(([k, v]) => [k, v.length])), respaldo_evitado: evitado };
+		const cuerpo = { resultados: conEv, ...(lugar && plan ? { lugar: { ...plan.meta, respaldo: evitado ? false : respaldo } } : {}), filtros: meta };
+		return { content: [{ type: 'text' as const, text: JSON.stringify(cuerpo, null, 2) }] };
+	};
 	/** Cada fila con evidencia en el lugar lleva la frase de la experiencia que lo prueba. */
 	// Región: sin trabajos documentados pero con sede en uno de sus estados, la fila lleva lugar_sede (la sede no prueba
 	// trabajo allí; la interfaz lo dice).
@@ -546,12 +561,13 @@ export async function buscarEmpresas(env: Env, args: BuscarArgs, configForzada?:
 	}
 
 	try {
+		if (filtros) fx = await prepararFiltros(sql, filtros);
 		// TASK-0040: el lugar se resuelve sin base de datos; si es ambiguo o pendiente, no se busca.
 		let planP: Promise<PlanLugar> | null = null;
 		if (lugar) {
 			const previo = clasificarLugar(lugar, config?.mapa);
 			if (previo.meta.modo === 'ambiguo' || previo.meta.modo === 'pendiente') {
-				return responder([], { meta: previo.meta, acepta: null, evidencia: null, ids: null });
+				return await responder([], { meta: previo.meta, acepta: null, evidencia: null, ids: null });
 			}
 			// En paralelo con la búsqueda: solo lee las experiencias que pueden probar el lugar.
 			planP = planificarLugar(sql, lugar, { mapa: config?.mapa, sedeRegion: config?.sedeRegion });
@@ -564,7 +580,7 @@ export async function buscarEmpresas(env: Env, args: BuscarArgs, configForzada?:
 		if (query && planP && esConsultaOperadoras(query)) {
 			const plan = await planP;
 			const { filas, meta } = await operadorasEn(plan);
-			return responder(filas, { ...plan, meta: { ...plan.meta, ...meta } }, meta.respaldo);
+			return await responder(filas, { ...plan, meta: { ...plan.meta, ...meta } }, meta.respaldo);
 		}
 
 		// Sin "query": filtro estructurado puro (sector/ciudad/categoria_codigo) - no hay texto
@@ -577,7 +593,7 @@ export async function buscarEmpresas(env: Env, args: BuscarArgs, configForzada?:
 				const porSede = plan.sedeRegion?.estados.length
 					? plan.sedeRegion.estados.map((s) => sql`unaccent(st.state_name) ilike ${'%' + s + '%'}`).reduce((a, c) => sql`${a} or ${c}`)
 					: null;
-				if (plan.ids.length === 0 && !porSede) return responder([], plan);
+				if (plan.ids.length === 0 && !porSede) return await responder([], plan);
 				const porEvidencia = plan.ids.length ? sql`e.id in ${sql(plan.ids)}` : null;
 				conditions.push(porEvidencia && porSede ? sql`(${porEvidencia} or ${porSede})` : porEvidencia ? porEvidencia : sql`(${porSede!})`);
 			}
@@ -661,7 +677,7 @@ export async function buscarEmpresas(env: Env, args: BuscarArgs, configForzada?:
 						: {}),
 				};
 			});
-			return responder(tagged, plan);
+			return await responder(tagged, plan);
 		}
 
 		// TASK-0040: si el lugar deja 0 empresas, se muestran las de todo el país y la respuesta lo dice.
@@ -699,7 +715,7 @@ export async function buscarEmpresas(env: Env, args: BuscarArgs, configForzada?:
 				config
 			);
 			const plan = planP ? await planP : null;
-			return responder(conEvidencia(grouped, plan, estadoLugar.respaldo), plan, estadoLugar.respaldo);
+			return await responder(conEvidencia(grouped, plan, estadoLugar.respaldo), plan, estadoLugar.respaldo);
 		}
 
 		// Con "query": buscador híbrido de Fase MCP-7 (SQL estructurado + full-text + vectorial +
@@ -724,7 +740,7 @@ export async function buscarEmpresas(env: Env, args: BuscarArgs, configForzada?:
 		const ranked = rankedIds(fusedEvidence);
 
 		if (ranked.length === 0) {
-			return responder([], planP ? await planP : null);
+			return await responder([], planP ? await planP : null);
 		}
 
 		const directCompanyCount = countDirectCompanies(phraseDetails[0].namedLists);
@@ -767,7 +783,7 @@ export async function buscarEmpresas(env: Env, args: BuscarArgs, configForzada?:
 			.slice(0, effectiveLimit);
 
 		if (!explain) {
-			return responder(conEvidencia(tagged.map((c) => c.row), plan, estadoLugar.respaldo), plan, estadoLugar.respaldo);
+			return await responder(conEvidencia(tagged.map((c) => c.row), plan, estadoLugar.respaldo), plan, estadoLugar.respaldo);
 		}
 
 		// TASK-0013: explicación por resultado, calculada DESPUÉS de ordenar y cortar - solo lee.
@@ -779,7 +795,7 @@ export async function buscarEmpresas(env: Env, args: BuscarArgs, configForzada?:
 			new Map(tagged.map((c) => [String(c.row.id), c.score]))
 		);
 		const withExplain = tagged.map((c) => ({ ...c.row, explain: explanations.get(String(c.row.id)) ?? null }));
-		return responder(conEvidencia(withExplain, plan, estadoLugar.respaldo), plan, estadoLugar.respaldo);
+		return await responder(conEvidencia(withExplain, plan, estadoLugar.respaldo), plan, estadoLugar.respaldo);
 	} finally {
 		await sql.end({ timeout: 1 });
 	}

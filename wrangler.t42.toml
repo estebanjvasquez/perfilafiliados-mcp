@@ -1,0 +1,21 @@
+# TASK-0042: copia AISLADA del Worker para el candidato de CIRA conversacional. Misma base de datos (solo lectura vía
+# Hyperdrive), mismo Workers AI y misma ubicación que el vivo, para comparar B y C sobre el mismo recuperador. No toca
+# `perfilafiliados-mcp`. Solo necesita el secreto MCP_TOKEN. Borrar con: npx wrangler delete --name perfilafiliados-mcp-t42-prueba
+name = "perfilafiliados-mcp-t42-prueba"
+main = "src/index.ts"
+compatibility_date = "2026-09-11"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = true
+
+[ai]
+binding = "AI"
+
+[[hyperdrive]]
+binding = "HYPERDRIVE"
+id = "f16a1ab0a9514504b80bd14138699d4c"
+
+[version_metadata]
+binding = "CF_VERSION_METADATA"
+
+[placement]
+region = "aws:us-west-2"
