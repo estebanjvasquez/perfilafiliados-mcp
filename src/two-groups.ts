@@ -267,7 +267,7 @@ export async function searchTwoGroups<R extends { id: number | string }>(
 	limits: { max: number; exactMax: number },
 	fetchRows: (ids: string[]) => Promise<R[]>,
 	explain: boolean,
-	lugar?: { filtro: Promise<((row: R) => boolean) | null>; estado: { respaldo: boolean } }
+	lugar?: { filtro: Promise<((row: R) => boolean) | null>; preferente?: Promise<((row: R) => boolean) | null>; estado: { respaldo: boolean } }
 ): Promise<TwoGroupRow<R>[]> {
 	const groupsOfPhrases = dedupPhrases([query, ...(resolvedPhrases ?? [])]);
 	if (groupsOfPhrases.length === 0) return [];
@@ -287,19 +287,31 @@ export async function searchTwoGroups<R extends { id: number | string }>(
 
 	const candidateIds = Array.from(new Set([...capRanked, ...expRanked].map((r) => String(r.empresa_id))));
 	let rows = await fetchRows(candidateIds);
+	// `lugar.preferente`: dentro de cada grupo, primero las empresas con trabajo documentado en el lugar y después las
+	// que entran solo por su sede (regiones), sin cambiar el orden de relevancia dentro de cada parte.
+	let preferente: ((row: R) => boolean) | null = null;
 	if (lugar) {
 		const acepta = await lugar.filtro;
 		if (acepta) {
 			const enLugar = rows.filter(acepta);
-			if (enLugar.length) rows = enLugar;
-			else lugar.estado.respaldo = true;
+			if (enLugar.length) {
+				rows = enLugar;
+				preferente = (await lugar.preferente) ?? null;
+			} else lugar.estado.respaldo = true;
 		}
 	}
 	const rowById = new Map(rows.map((r) => [String(r.id), r]));
+	const primero = <T extends { empresa_id: number | string }>(xs: T[]): T[] => {
+		if (!preferente) return xs;
+		const si: T[] = [];
+		const no: T[] = [];
+		for (const x of xs) (preferente(rowById.get(String(x.empresa_id))!) ? si : no).push(x);
+		return [...si, ...no];
+	};
 
-	const group1 = capRanked.filter((r) => rowById.has(String(r.empresa_id))).slice(0, capLimit);
+	const group1 = primero(capRanked.filter((r) => rowById.has(String(r.empresa_id)))).slice(0, capLimit);
 	const g1Ids = new Set(group1.map((r) => String(r.empresa_id)));
-	const group2 = expRanked.filter((r) => rowById.has(String(r.empresa_id)) && !g1Ids.has(String(r.empresa_id))).slice(0, EXPERIENCE_GROUP_LIMIT);
+	const group2 = primero(expRanked.filter((r) => rowById.has(String(r.empresa_id)) && !g1Ids.has(String(r.empresa_id)))).slice(0, EXPERIENCE_GROUP_LIMIT);
 
 	const g1Order = group1.map((r) => String(r.empresa_id));
 	const g2Order = group2.map((r) => String(r.empresa_id));

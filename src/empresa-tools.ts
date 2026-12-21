@@ -693,7 +693,13 @@ export function registerEmpresaTools(server: McpServer, env: Env): void {
 							`;
 						},
 						!!explain,
-						planP ? { filtro: planP.then((p) => p.acepta as ((row: EmpresaSearchRow) => boolean) | null), estado: estadoLugar } : undefined
+						planP
+							? {
+									filtro: planP.then((p) => p.acepta as ((row: EmpresaSearchRow) => boolean) | null),
+									preferente: planP.then((p) => (p.evidencia ? (row: EmpresaSearchRow) => p.evidencia!.has(String(row.id)) : null)),
+									estado: estadoLugar,
+								}
+							: undefined
 					);
 					const plan = planP ? await planP : null;
 					return responder(conEvidencia(grouped, plan, estadoLugar.respaldo), plan, estadoLugar.respaldo);
