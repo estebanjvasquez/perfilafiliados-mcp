@@ -208,13 +208,14 @@ const REGIONES: Record<string, Region> = {
 };
 
 /** Topónimos que el catálogo separa (Tierra / Lago) y que los textos suelen escribir sin precisar (caso C06). */
-const GRUPOS_AMBIGUOS: { base: string; ids: string[]; conContexto?: boolean }[] = [
+const GRUPOS_AMBIGUOS: { base: string; ids: string[]; conContexto?: boolean; excluir?: string[] }[] = [
 	{ base: 'tia juana', ids: ['VE-007', 'VE-014'] },
 	{ base: 'lagunillas', ids: ['VE-008', 'VE-015'] },
 	{ base: 'bachaquero', ids: ['VE-016'] },
 	{ base: 'cabimas', ids: ['VE-013'] },
 	// «Urdaneta» suelto también es un municipio y un sector de Maracaibo: solo con contexto («campo Urdaneta»).
-	{ base: 'urdaneta', ids: ['VE-017', 'VE-018'], conContexto: true },
+	// «Rafael Urdaneta» (el proyecto de gas costa afuera del Golfo de Venezuela, el puente, el municipio) no es el campo.
+	{ base: 'urdaneta', ids: ['VE-017', 'VE-018'], conContexto: true, excluir: ['rafael urdaneta'] },
 ];
 
 const ESTADOS = ['amazonas', 'anzoategui', 'apure', 'aragua', 'barinas', 'bolivar', 'carabobo', 'cojedes', 'delta amacuro', 'distrito capital', 'falcon', 'guarico', 'la guaira', 'lara', 'merida', 'miranda', 'monagas', 'nueva esparta', 'portuguesa', 'sucre', 'tachira', 'trujillo', 'yaracuy', 'zulia'];
@@ -251,6 +252,7 @@ function terminosDeTexto(): { terminos: Termino[]; excluir: string[] } {
 		for (const f of reg.complemento ?? []) terminos.push({ frase: n(f), id, modo: 'nombre', contexto: [], complemento: true });
 		for (const e of reg.excluir ?? []) excluir.add(n(e));
 	}
+	for (const g of GRUPOS_AMBIGUOS) for (const e of g.excluir ?? []) excluir.add(n(e));
 	for (const g of GRUPOS_AMBIGUOS) terminos.push({ frase: g.base, id: 'grupo:' + g.base, modo: g.conContexto ? 'contexto' : 'nombre', contexto: g.conContexto ? [...CTX_CAMPO, 'lago', 'tierra', 'ue', 'up'] : [], complemento: false });
 	// Más largas primero: «tia juana lago» gana sobre «tia juana»; «faja del orinoco» sobre «faja».
 	terminos.sort((a, b) => b.frase.length - a.frase.length);

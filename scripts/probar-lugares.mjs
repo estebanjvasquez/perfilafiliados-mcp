@@ -63,6 +63,7 @@ prueba('complejo Jose sí', lt('planta metor, s.a. complejo jose, venezuela').in
 prueba('Paquete Sur-Centro no es campo Centro', !lt('vias de acceso en campo boscan paquete sur-centro 2').includes('VE-021'), lt('vias de acceso en campo boscan paquete sur-centro 2'));
 prueba('Centro de Refinación Paraguaná no es campo Centro', !lt('proyecto parc. centro de refinacion paraguana').includes('VE-021'));
 prueba('sector Urdaneta de Maracaibo no es Urdaneta', !lt('reasfaltado del sector urdaneta, parroquia cecilia acosta').some((i) => i === 'grupo:urdaneta'));
+prueba('proyecto Rafael Urdaneta (Golfo de Venezuela) no es Urdaneta', !lt('datos sismicos 3d en el mar territorial cardon bloque ii proyecto rafael urdaneta cliente pdvsa').some((i) => i === 'grupo:urdaneta'));
 prueba('campo Urdaneta sí (sin precisar)', lt('pozos del campo urdaneta').includes('grupo:urdaneta'), lt('pozos del campo urdaneta'));
 prueba('Cardón IV no es la refinería', !lt('facilidades de cardon iv').includes('VE-055'));
 prueba('Cardón IV es su propio registro (decisión 5)', lt('facilidades de cardon iv').includes('CPV-001'), lt('facilidades de cardon iv'));
