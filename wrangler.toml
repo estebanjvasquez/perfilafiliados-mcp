@@ -15,6 +15,19 @@ binding = "HYPERDRIVE"
 id = "f16a1ab0a9514504b80bd14138699d4c"
 
 # TASK-0029: version desplegada (id) disponible en env.CF_VERSION_METADATA, para registrarla en cira_search_log.
+# TASK-0041: límite de frecuencia de las rutas del panel del configurador (/cira-config/inventario y vista-previa).
+# Cada vista previa corre hasta 10 búsquedas: el límite evita que un token filtrado sature el buscador (que también
+# usa producción). Contador aproximado por ubicación de Cloudflare; period solo admite 10 o 60 s.
+[[ratelimits]]
+name = "LIMITE_VISTA_PREVIA"
+namespace_id = "410041"
+simple = { limit = 6, period = 60 }
+
+[[ratelimits]]
+name = "LIMITE_INVENTARIO"
+namespace_id = "410042"
+simple = { limit = 20, period = 60 }
+
 [version_metadata]
 binding = "CF_VERSION_METADATA"
 

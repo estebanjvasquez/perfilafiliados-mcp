@@ -14,10 +14,14 @@ import { buscarEmpresas } from './empresa-tools';
 import { cargarConfig, configDeBorrador, textoReglas, FUENTES, type ConfigBusqueda } from './config-busqueda';
 import { LIST_WEIGHTS } from './hybrid-search';
 import { ESTADOS_VENEZUELA } from './lugares/lugares.ts';
+import { dentroDelLimite } from './limite.ts';
 
 const autorizado = (request: Request, token: string | undefined) => !!token && (request.headers.get('Authorization') ?? '') === `Bearer ${token}`;
 // El panel usa un token propio del configurador; también se acepta el de /embed para no depender de uno solo.
 const panelAutorizado = (request: Request, env: Env) => autorizado(request, env.CIRA_CONFIG_TOKEN) || autorizado(request, env.EMBED_TOKEN);
+
+const demasiadas = () =>
+	Response.json({ error: 'demasiadas_solicitudes', detalle: 'Límite de frecuencia del configurador; reintente en un minuto.' }, { status: 429, headers: { 'Retry-After': '60' } });
 const noAutorizado = () => Response.json({ error: 'unauthorized' }, { status: 401 });
 
 export async function handleReglas(request: Request, env: Env): Promise<Response> {
@@ -33,6 +37,7 @@ export async function handleReglas(request: Request, env: Env): Promise<Response
 
 export async function handleInventario(request: Request, env: Env): Promise<Response> {
 	if (!panelAutorizado(request, env)) return noAutorizado();
+	if (!(await dentroDelLimite(env.LIMITE_INVENTARIO, 'inventario'))) return demasiadas();
 	const sql = getSql(env);
 	try {
 		const config = await cargarConfig(sql, { sinCache: true });
@@ -108,6 +113,7 @@ async function correr(env: Env, consulta: z.infer<typeof CONSULTA>, config?: Con
 
 export async function handleVistaPrevia(request: Request, env: Env): Promise<Response> {
 	if (!panelAutorizado(request, env)) return noAutorizado();
+	if (!(await dentroDelLimite(env.LIMITE_VISTA_PREVIA, 'vista-previa'))) return demasiadas();
 	let pedido: z.infer<typeof PEDIDO>;
 	try {
 		pedido = PEDIDO.parse(await request.json());

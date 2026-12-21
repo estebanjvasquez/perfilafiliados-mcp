@@ -2,6 +2,7 @@
 // Uso: node scripts/probar-config.mjs
 import { configDesde, configDeBorrador, frasesEquivalentes, categoriasDe, textoReglas, cargarConfig, MAX_REGLAS } from '../src/config-busqueda.ts';
 import { MAPA_BASE } from '../src/lugares/lugares.ts';
+import { dentroDelLimite } from '../src/limite.ts';
 
 let fallos = 0, total = 0;
 function prueba(nombre, cond, detalle) { total++; if (!cond) { fallos++; console.log('FALLA', nombre, detalle !== undefined ? JSON.stringify(detalle) : ''); } }
@@ -85,6 +86,15 @@ prueba('desde la base: reglas con id', c5.reglas[0]?.id === 7 && c5.reglas[0]?.t
 const antes = llamada;
 await cargarConfig(sqlFalso);
 prueba('caché: no vuelve a leer', llamada === antes);
+
+// Límite de frecuencia de las rutas del panel.
+const limitador = (n) => { let usados = 0; const claves = []; return { claves, limit: async ({ key }) => { claves.push(key); return { success: ++usados <= n }; } }; };
+const l2 = limitador(2);
+const r = [await dentroDelLimite(l2, 'vista-previa'), await dentroDelLimite(l2, 'vista-previa'), await dentroDelLimite(l2, 'vista-previa')];
+prueba('límite: pasa hasta el tope y corta después', r.join() === 'true,true,false', r);
+prueba('límite: usa la clave de la ruta', l2.claves.every((k) => k === 'vista-previa'), l2.claves);
+prueba('límite: sin limitador deja pasar', (await dentroDelLimite(undefined, 'x')) === true);
+prueba('límite: si el limitador falla deja pasar', (await dentroDelLimite({ limit: async () => { throw new Error('caído'); } }, 'x')) === true);
 
 console.log(`\npruebas: ${total - fallos}/${total} ${fallos ? 'FALLAN ' + fallos : 'PASS'}`);
 process.exit(fallos ? 1 : 0);

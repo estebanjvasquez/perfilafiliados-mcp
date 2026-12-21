@@ -34,6 +34,9 @@ export interface Env {
 	EMBED_TOKEN: string;
 	// TASK-0041: token propio del configurador del buscador (panel de Laravel → /cira-config/inventario y vista-previa).
 	CIRA_CONFIG_TOKEN?: string;
+	// TASK-0041: límites de frecuencia de las rutas del panel (wrangler.toml, [[ratelimits]]).
+	LIMITE_VISTA_PREVIA?: RateLimit;
+	LIMITE_INVENTARIO?: RateLimit;
 	MCP_TOKEN: string;
 	OPENAI_API_KEY: string;
 	// Fase 23B: token propio, independiente de MCP_TOKEN/EMBED_TOKEN - protege /debug-search, un
