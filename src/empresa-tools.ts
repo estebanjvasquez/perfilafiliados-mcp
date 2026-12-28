@@ -377,6 +377,10 @@ const SEARCH_INPUT = {
 	filtros: FILTROS_SCHEMA.optional().describe(
 		'TASK-0042: filtros obligatorios tipados (sede, sector, experiencia con lugar y años, ids). Se aplican antes de ordenar y cortar y nunca se relajan; campos desconocidos se rechazan. Sin este parámetro la búsqueda no cambia.'
 	),
+	ramas: z
+		.boolean()
+		.optional()
+		.describe('TASK-0047: con `grupos`, una categoría CPV también coincide por el nombre de sus categorías superiores. Sin este parámetro la búsqueda no cambia.'),
 	perfil: z
 		.enum(['test'])
 		.optional()
@@ -391,7 +395,7 @@ export type BuscarArgs = z.infer<typeof SEARCH_OBJECT>;
  */
 export async function buscarEmpresas(env: Env, args: BuscarArgs, configForzada?: ConfigBusqueda | null) {
 	let { query } = args;
-	const { sector, ciudad, lugar, categoria_codigo, tipo_oferta, limit, resolvedPhrases, explain, grupos, debug, perfil, filtros } = args;
+	const { sector, ciudad, lugar, categoria_codigo, tipo_oferta, limit, resolvedPhrases, explain, grupos, debug, perfil, filtros, ramas } = args;
 	if (!query && !sector && !ciudad && !lugar && !categoria_codigo && !filtrosAcotan(filtros)) {
 		return {
 			content: [
@@ -712,7 +716,8 @@ export async function buscarEmpresas(env: Env, args: BuscarArgs, configForzada?:
 							estado: estadoLugar,
 						}
 					: undefined,
-				config
+				config,
+				!!ramas
 			);
 			const plan = planP ? await planP : null;
 			return await responder(conEvidencia(grouped, plan, estadoLugar.respaldo), plan, estadoLugar.respaldo);

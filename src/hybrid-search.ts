@@ -183,6 +183,8 @@ export type Evidence = {
  */
 export type PhraseOptions = {
 	grupos?: boolean;
+	/** TASK-0047: una categoría CPV también coincide por el nombre de sus categorías superiores (solo con `grupos`). */
+	ramas?: boolean;
 	/** TASK-0041: configuración del perfil de prueba (fuentes apagadas, pesos, vocabulario). null/ausente: la de siempre. */
 	config?: ConfigBusqueda | null;
 	/**
@@ -472,6 +474,52 @@ async function lexicalExperienciaList(sql: ReturnType<typeof getSql>, phrase: st
 		...(r.id != null ? { experienciaId: Number(r.id) } : {}),
 		fragmento: snippet(r.descripcion, phrase),
 	}));
+}
+
+/**
+ * TASK-0047: empresas cuya categoría CPV está DENTRO de una categoría que coincide con la frase. Muchas categorías de
+ * último nivel no repiten el nombre de la superior: «Macho» y «Bola» están dentro de «Válvulas», y una empresa que
+ * solo marcó esas no coincidía con «válvulas» en su catálogo.
+ *  - La frase debe empezar en inicio de palabra (la búsqueda literal acepta cualquier parte del texto).
+ *  - Una categoría superior de nombre compuesto («Tuberías, Accesorios y Bridas») no cuenta: quien marcó «Tubos de
+ *    Línea» no ofrece por eso «bridas».
+ *  - Por empresa queda la categoría superior más específica.
+ */
+async function branchTaxonomyList(sql: ReturnType<typeof getSql>, phrase: string): Promise<Evidence[]> {
+	const plana = phrase.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().trim();
+	if (plana.length < 4) return [];
+	const patron = '\\m' + plana.replace(/[^a-z0-9 ]/g, (c) => '\\' + c).replace(/\s+/g, '\\s+');
+	const compuesto = '[,;/&]| y | e | o | and | or ';
+	const rows = await sql<{ empresa_id: number; name: string; superior: string }[]>`
+		with recursive coincide as (
+			select tc.id, tc.level, coalesce(es.name, tc.code) as superior
+			from taxonomy_categories tc
+			left join taxonomy_category_translations es on es.category_id = tc.id and es.locale = 'es'
+			left join taxonomy_category_translations en on en.category_id = tc.id and en.locale = 'en'
+			where tc.is_active = true
+				and tc.code not in ${sql(GENERIC_ATTRACTOR_FAMILY_CODES)}
+				and (
+					(unaccent(lower(coalesce(es.name, ''))) ~ ${patron} and lower(es.name) !~ ${compuesto})
+					or (unaccent(lower(coalesce(en.name, ''))) ~ ${patron} and lower(en.name) !~ ${compuesto})
+					or exists (select 1 from taxonomy_category_synonyms syn where syn.category_id = tc.id and unaccent(lower(syn.term)) ~ ${patron})
+				)
+		), dentro as (
+			select c.id, m.level, m.superior from taxonomy_categories c join coincide m on c.parent_id = m.id where c.is_active = true
+			union
+			select c.id, d.level, d.superior from taxonomy_categories c join dentro d on c.parent_id = d.id where c.is_active = true
+		)
+		select empresa_id, name, superior from (
+			select distinct on (etc.empresa_id) etc.empresa_id, coalesce(tt.name, tc.code) as name, d.superior, d.level, tc.code
+			from dentro d
+			join taxonomy_categories tc on tc.id = d.id
+			join empresa_taxonomy_category etc on etc.category_id = d.id
+			left join taxonomy_category_translations tt on tt.category_id = tc.id and tt.locale = 'es'
+			where tc.code not in ${sql(GENERIC_ATTRACTOR_FAMILY_CODES)}
+			order by etc.empresa_id, d.level desc, tc.code
+		) mejor
+		order by level desc, empresa_id
+	`;
+	return rows.map((r) => ({ empresa_id: r.empresa_id, label: `coincide con "${phrase}" (categoría CPV: ${String(r.superior).trim()} › ${String(r.name).trim()})` }));
 }
 
 async function lexicalTaxonomyList(sql: ReturnType<typeof getSql>, phrase: string): Promise<Evidence[]> {
@@ -771,7 +819,9 @@ export async function computePhraseEvidence(
 	};
 
 	const legacyRows = on('structured') || on('sector_focus') ? legacySectorServiceRows(sql, '%' + phrase + '%') : Promise.resolve([] as LegacyRow[]);
-	const [structured, lexExp, lexTax, fulltext, service, taxonomy, experiencia, canonicalCtx] = await Promise.all([
+	const ramasP = opts.ramas && opts.grupos && on('lexical_taxonomy') ? timed(timingsMs, 'ramas', branchTaxonomyList(sql, phrase)) : none();
+	const [ramas, structured, lexExp, lexTax, fulltext, service, taxonomy, experiencia, canonicalCtx] = await Promise.all([
+		ramasP,
 		on('structured') ? timed(timingsMs, 'structured', legacyRows.then((legacy) => structuredList(sql, phrase, legacy))) : none(),
 		on('lexical_experiencia') ? timed(timingsMs, 'lexical_experiencia', lexicalExperienciaList(sql, phrase, !!opts.grupos)) : none(),
 		on('lexical_taxonomy') ? timed(timingsMs, 'lexical_taxonomy', lexicalTaxonomyList(sql, phrase)) : none(),
@@ -869,6 +919,10 @@ export async function computePhraseEvidence(
 			fulltext: namedLists.fulltext.filter((r) => !catalogFt.has(Number(r.empresa_id))),
 		};
 		const textOnlyGate = applyTextOnlyGate(capLists);
+		// TASK-0047: se suman al final y después de las compuertas, así solo agregan empresas: no mueven las que ya
+		// coinciden por el nombre de su categoría ni activan una compuerta que saque a otras.
+		const conCategoria = new Set(capLists.lexical_taxonomy.map((r) => String(r.empresa_id)));
+		capLists.lexical_taxonomy = [...capLists.lexical_taxonomy, ...ramas.filter((r) => !conCategoria.has(String(r.empresa_id)))];
 		const capacidad = { namedLists: capLists, ...fuseNamedLists(capLists, genericRelationPenalty, opts.config?.pesos) };
 		const experienciaGroup = { namedLists: expLists, ...fuseNamedLists(expLists, genericRelationPenalty, opts.config?.pesos) };
 		return {

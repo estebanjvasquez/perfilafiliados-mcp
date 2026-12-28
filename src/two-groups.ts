@@ -163,14 +163,21 @@ function capacidadesOf(
 		const coincidencia = COINCIDENCIA[f.lista];
 		if (CATEGORY_LISTS.has(f.lista)) {
 			let matched: CategoryRow[] = [];
+			let superior: string | null = null;
 			if (f.lista === 'canonical_cpv') matched = cats.filter((c) => directCodes.has(c.code));
 			else if (f.lista === 'canonical_related') matched = cats.filter((c) => relatedCodes.has(c.code));
 			else {
 				const name = categoryNameIn(f.detalle) ?? categoryNameIn(labels.get(f.lista) ?? '');
-				if (name) matched = cats.filter((c) => fold(c.name) === fold(name) || c.code === name);
+				// TASK-0047: «Superior › Categoría»: se busca la categoría de la empresa y se muestra el nombre completo.
+				const propia = name?.split(' › ').pop() ?? null;
+				if (propia) matched = cats.filter((c) => fold(c.name) === fold(propia) || c.code === propia);
+				if (name && propia !== name) {
+					superior = name;
+					matched = matched.slice(0, 1);
+				}
 			}
 			for (const c of matched.slice(0, 2)) {
-				push({ tipo: 'categoria_cpv', coincidencia, nombre: String(c.name).trim(), codigo: c.code, tipo_oferta: c.tipo_oferta, origen: c.origen, lista: f.lista });
+				push({ tipo: 'categoria_cpv', coincidencia, nombre: superior ?? String(c.name).trim(), codigo: c.code, tipo_oferta: c.tipo_oferta, origen: c.origen, lista: f.lista });
 			}
 			if (matched.length === 0) {
 				const name = categoryNameIn(f.detalle);
@@ -270,12 +277,14 @@ export async function searchTwoGroups<R extends { id: number | string }>(
 	explain: boolean,
 	lugar?: { filtro: Promise<((row: R) => boolean) | null>; preferente?: Promise<((row: R) => boolean) | null>; estado: { respaldo: boolean } },
 	/** TASK-0041: configuración del perfil de prueba (fuentes, pesos, vocabulario). */
-	config?: ConfigBusqueda | null
+	config?: ConfigBusqueda | null,
+	/** TASK-0047: una categoría CPV también coincide por el nombre de sus categorías superiores. */
+	ramas = false
 ): Promise<TwoGroupRow<R>[]> {
 	const groupsOfPhrases = dedupPhrases([query, ...(resolvedPhrases ?? [])]);
 	if (groupsOfPhrases.length === 0) return [];
 	const phrases = groupsOfPhrases.map((g) => g.frase);
-	const details = await Promise.all(groupsOfPhrases.map((g) => computePhraseEvidence(sql, env, g.frase, { grupos: true, variantes: g.variantes, config })));
+	const details = await Promise.all(groupsOfPhrases.map((g) => computePhraseEvidence(sql, env, g.frase, { grupos: true, variantes: g.variantes, config, ramas })));
 
 	const capMerged = mergePhraseEvidence(details.map((d) => d.groups!.capacidad.result));
 	const expMerged = mergePhraseEvidence(details.map((d) => d.groups!.experiencia.result));
