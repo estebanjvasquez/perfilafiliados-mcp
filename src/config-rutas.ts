@@ -1,6 +1,7 @@
 // TASK-0041: rutas del configurador del buscador (perfil de prueba de CIRA).
 //
-//   GET  /cira-config/reglas       Bearer MCP_TOKEN (n8n, CIRA Test): reglas del agente aprobadas, en texto.
+//   GET  /cira-config/reglas       Bearer MCP_TOKEN (n8n, CIRA Test): reglas del agente aprobadas, en texto, y
+//                                  fuentes de conocimiento vigentes (TASK-0046; ?borradores=1 en la copia de revisión).
 //   GET  /cira-config/inventario   Bearer CIRA_CONFIG_TOKEN o EMBED_TOKEN (panel de Laravel): fuentes con su peso por omisión, registros y
 //                                  regiones del mapa vigente (para la IA del chat y para validar propuestas).
 //   POST /cira-config/vista-previa Bearer CIRA_CONFIG_TOKEN o EMBED_TOKEN (panel de Laravel): corre consultas de prueba con la configuración
@@ -11,6 +12,7 @@ import { z } from 'zod';
 import type { Env } from './index';
 import { getSql } from './db';
 import { buscarEmpresas } from './empresa-tools';
+import { cargarConocimiento } from './fuentes';
 import { cargarConfig, configDeBorrador, textoReglas, FUENTES, type ConfigBusqueda } from './config-busqueda';
 import { LIST_WEIGHTS } from './hybrid-search';
 import { ESTADOS_VENEZUELA } from './lugares/lugares.ts';
@@ -28,8 +30,10 @@ export async function handleReglas(request: Request, env: Env): Promise<Response
 	if (!autorizado(request, env.MCP_TOKEN)) return noAutorizado();
 	const sql = getSql(env);
 	try {
-		const config = await cargarConfig(sql);
-		return Response.json({ perfil: 'test', version: config.version, reglas: config.reglas.map((r) => r.texto), texto: textoReglas(config) });
+		const borradores = new URL(request.url).searchParams.get('borradores') === '1';
+		// Un fallo al leer las fuentes no debe dejar a CIRA sin sus reglas: se avisa aparte y quien consulta conserva lo que tenía.
+		const [config, conocimiento] = await Promise.all([cargarConfig(sql), cargarConocimiento(sql, borradores).catch(() => undefined)]);
+		return Response.json({ perfil: 'test', version: config.version, reglas: config.reglas.map((r) => r.texto), texto: textoReglas(config), ...(conocimiento === undefined ? { conocimiento_error: true } : { conocimiento }) });
 	} finally {
 		await sql.end({ timeout: 1 });
 	}
