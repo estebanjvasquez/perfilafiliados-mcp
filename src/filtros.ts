@@ -29,6 +29,8 @@ export const FILTROS_SCHEMA = z
 		sede_ciudades: lista(10).optional(),
 		excluir_sede_estados: lista(10).optional(),
 		lugar_cualquiera: lista(5).optional(),
+		/** TASK-0047: lo declara en un servicio o categoría CPV, o lo menciona una experiencia («costa afuera»). */
+		texto_cualquiera: lista(6).optional(),
 		experiencia: z
 			.object({ estados: lista(10).optional(), textos: lista(10).optional(), desde: anio.optional(), hasta: anio.optional() })
 			.strict()
@@ -144,6 +146,16 @@ export async function prepararFiltros(sql: Sql, f: Filtros): Promise<FiltrosPrep
 		alguno.push(sql`exists (select 1 from empresa_experiencias x where x.empresa_id = e.id and ${lugarExp})`);
 		cond.push(sql`(${o(alguno)})`);
 		expCond = expCond ? sql`(${expCond}) or (${lugarExp})` : lugarExp;
+	}
+	if (f.texto_cualquiera) {
+		const pat = patron(f.texto_cualquiera);
+		const textoExp = sql`unaccent(lower(x.descripcion)) ~* ${pat}`;
+		cond.push(sql`(
+			exists (select 1 from empresa_sector_service ess join services sv on sv.id = ess.service_id where ess.empresa_id = e.id and unaccent(lower(sv.name)) ~* ${pat})
+			or exists (select 1 from empresa_taxonomy_category etc join taxonomy_category_translations tt on tt.category_id = etc.category_id where etc.empresa_id = e.id and unaccent(lower(tt.name)) ~* ${pat})
+			or exists (select 1 from empresa_experiencias x where x.empresa_id = e.id and ${textoExp})
+		)`);
+		expCond = expCond ? sql`(${expCond}) or (${textoExp})` : textoExp;
 	}
 	return { condiciones: cond, terminos, expCond, filtros: f };
 }
