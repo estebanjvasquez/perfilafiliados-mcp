@@ -28,6 +28,8 @@ export const FILTROS_SCHEMA = z
 		sede_estados: lista(10).optional(),
 		sede_ciudades: lista(10).optional(),
 		excluir_sede_estados: lista(10).optional(),
+		/** TASK-0047: «que no estén en Caracas». */
+		excluir_sede_ciudades: lista(10).optional(),
 		lugar_cualquiera: lista(5).optional(),
 		/** TASK-0047: lo declara en un servicio o categoría CPV, o lo menciona una experiencia («costa afuera»). */
 		texto_cualquiera: lista(6).optional(),
@@ -109,6 +111,7 @@ export async function prepararFiltros(sql: Sql, f: Filtros): Promise<FiltrosPrep
 	if (f.sede_estados) cond.push(sql`(${o(f.sede_estados.map(sedeEstado))})`);
 	if (f.sede_ciudades) cond.push(sql`(${o(f.sede_ciudades.map(sedeCiudad))})`);
 	if (f.excluir_sede_estados) cond.push(sql`(st.state_name is null or not (${o(f.excluir_sede_estados.map(sedeEstado))}))`);
+	if (f.excluir_sede_ciudades) cond.push(sql`(c.city_name is null or not (${o(f.excluir_sede_ciudades.map(sedeCiudad))}))`);
 	if (f.ids) cond.push(sql`e.id in ${sql(f.ids)}`);
 	if (f.excluir_ids?.length) cond.push(sql`e.id not in ${sql(f.excluir_ids)}`);
 
