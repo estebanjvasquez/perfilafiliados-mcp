@@ -98,10 +98,13 @@ async function esEstado(sql: Sql, texto: string) {
 export async function prepararFiltros(sql: Sql, f: Filtros): Promise<FiltrosPreparados> {
 	const cond: Fragmento[] = [];
 	const terminos: Record<string, string[]> = {};
-	const sectorCond = (s: string) => sql`exists (
+	// TASK-0047: el sector de una empresa es el de sus servicios y también su sector principal o secundario. Muchas solo tienen el principal.
+	const sectorCond = (s: string) => sql`(exists (
 		select 1 from empresa_sector_service ess join services sv on sv.id = ess.service_id join sectors s on s.id = sv.sectors_id
 		where ess.empresa_id = e.id and unaccent(lower(s.name)) like ${'%' + plano(s) + '%'}
-	)`;
+	) or exists (
+		select 1 from sectors s where s.id in (e.sector_principal_id, e.sector_secundario_id) and unaccent(lower(s.name)) like ${'%' + plano(s) + '%'}
+	))`;
 	const o = (xs: Fragmento[]) => xs.reduce((a, b) => sql`${a} or ${b}`);
 	const sedeEstado = (s: string) => sql`unaccent(lower(st.state_name)) = ${plano(s)}`;
 	const sedeCiudad = (s: string) => sql`unaccent(lower(c.city_name)) = ${plano(s)}`;

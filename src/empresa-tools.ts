@@ -282,10 +282,9 @@ function empresaSelectAndJoins(sql: ReturnType<typeof getSql>) {
 			c.city_name, st.state_name, co.country_name,
 			(
 				select string_agg(distinct s.name, ', ' order by s.name)
-				from empresa_sector_service ess
-				join services sv on sv.id = ess.service_id
-				join sectors s on s.id = sv.sectors_id
-				where ess.empresa_id = e.id
+				from sectors s
+				where s.id in (e.sector_principal_id, e.sector_secundario_id)
+					or s.id in (select sv.sectors_id from empresa_sector_service ess join services sv on sv.id = ess.service_id where ess.empresa_id = e.id)
 			) as sectores,
 			(
 				select string_agg(distinct sv.name, ', ' order by sv.name)
