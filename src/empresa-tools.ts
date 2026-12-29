@@ -2,6 +2,7 @@ import { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import type { Env } from './index';
 import { getSql } from './db';
+import { COMPROBAR_SCHEMA, comprobarCondiciones, conComprobado } from './evidencias';
 import { computePhraseEvidence, mergePhraseEvidence, rankedIds, countDirectCompanies, debugCanonicalSearch, compareTierThenScore, TIER_NAME } from './hybrid-search';
 import { buildExplanations } from './search-explain';
 import { searchTwoGroups, EXPERIENCE_GROUP_LIMIT } from './two-groups';
@@ -376,6 +377,7 @@ const SEARCH_INPUT = {
 	filtros: FILTROS_SCHEMA.optional().describe(
 		'TASK-0042: filtros obligatorios tipados (sede, sector, experiencia con lugar y años, ids). Se aplican antes de ordenar y cortar y nunca se relajan; campos desconocidos se rechazan. Sin este parámetro la búsqueda no cambia.'
 	),
+	comprobar: COMPROBAR_SCHEMA.optional().describe('TASK-0048: condiciones por comprobar. Cada empresa trae en `comprobado` los textos de experiencias y certificaciones que las mencionan. Sin este parámetro la respuesta no cambia.'),
 	ramas: z
 		.boolean()
 		.optional()
@@ -394,7 +396,7 @@ export type BuscarArgs = z.infer<typeof SEARCH_OBJECT>;
  */
 export async function buscarEmpresas(env: Env, args: BuscarArgs, configForzada?: ConfigBusqueda | null) {
 	let { query } = args;
-	const { sector, ciudad, lugar, categoria_codigo, tipo_oferta, limit, resolvedPhrases, explain, grupos, debug, perfil, filtros, ramas } = args;
+	const { sector, ciudad, lugar, categoria_codigo, tipo_oferta, limit, resolvedPhrases, explain, grupos, debug, perfil, filtros, ramas, comprobar } = args;
 	if (!query && !sector && !ciudad && !lugar && !categoria_codigo && !filtrosAcotan(filtros)) {
 		return {
 			content: [
@@ -462,7 +464,8 @@ export async function buscarEmpresas(env: Env, args: BuscarArgs, configForzada?:
 	/** TASK-0040: la respuesta con `lugar` es {resultados, lugar}; sin él, la lista de siempre. */
 	// TASK-0042: con `filtros`, la respuesta es {resultados, lugar?, filtros}; con `sin_ampliar`, el respaldo nacional
 	// del lugar se sustituye por cero empresas, y cada fila trae la experiencia que prueba el filtro.
-	const responder = async (resultados: unknown[], plan: PlanLugar | null, respaldo = false) => {
+	const responder = async (sinComprobar: unknown[], plan: PlanLugar | null, respaldo = false) => {
+		const resultados = comprobar ? conComprobado(sinComprobar as { id: number }[], await comprobarCondiciones(sql, (sinComprobar as { id: number }[]).map((r) => r.id), comprobar)) : sinComprobar;
 		if (!fx) {
 			return {
 				content: [{ type: 'text' as const, text: JSON.stringify(lugar && plan ? { resultados, lugar: { ...plan.meta, respaldo } } : resultados, null, 2) }],
@@ -844,9 +847,10 @@ export function registerEmpresaTools(server: McpServer, env: Env): void {
 				id: z.number().int().positive().optional().describe('Id interno de la empresa (el de una tarjeta de resultados). Tiene prioridad'),
 				rif: z.string().optional().describe('RIF exacto, ej. J070093501 (con o sin guiones/espacios/letra minúscula)'),
 				nombre: z.string().optional().describe('Nombre o parte distintiva del nombre de la empresa'),
+				comprobar: COMPROBAR_SCHEMA.optional().describe('TASK-0048: igual que en search_empresas'),
 			},
 		},
-		async ({ id, rif, nombre }) => {
+		async ({ id, rif, nombre, comprobar }) => {
 			if (!id && !rif && !nombre) {
 				return {
 					content: [{ type: 'text' as const, text: JSON.stringify({ error: 'Debe indicar id, rif o nombre.' }) }],
@@ -918,7 +922,8 @@ export function registerEmpresaTools(server: McpServer, env: Env): void {
 					};
 				}
 
-				return { content: [{ type: 'text' as const, text: JSON.stringify(rows, null, 2) }] };
+				const salida = comprobar ? conComprobado(rows as unknown as { id: number }[], await comprobarCondiciones(sql, rows.map((r) => r.id), comprobar)) : rows;
+				return { content: [{ type: 'text' as const, text: JSON.stringify(salida, null, 2) }] };
 			} finally {
 				await sql.end({ timeout: 1 });
 			}

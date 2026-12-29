@@ -17,6 +17,10 @@ const REASONS = new Set(['otro_sector', 'solo_coincide_palabra', 'empresa_inacti
 const VOTER_KINDS = new Set(['staff', 'affiliate', 'anonymous', 'evaluator']);
 const SOURCES = new Set(['n8n_chat', 'evaluation', 'debug', 'other']);
 
+/** Números que asigna el flujo (milisegundos × 1000 + algo), muy por encima de la secuencia de la tabla. */
+const numeroDelFlujo = (n: number) => n >= 1_700_000_000_000_000;
+const ESPERA_REGISTRO_MS = 60_000;
+
 const bad = (error: string, status = 400) => Response.json({ ok: false, error }, { status });
 const str = (v: unknown, max: number): string | null => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : null);
 const intOrNull = (v: unknown): number | null => {
@@ -87,9 +91,15 @@ export async function handleSearchLog(request: Request, env: Env): Promise<Respo
 				(${conId ? sql`${String(propio)}::bigint` : sql`default`}, ${source}, ${str(b.session_ref, 200)}, ${str(b.visitor_ref, 200)}, ${str(b.n8n_execution_id, 100)},
 				 ${userInput}, ${str(b.agent_tool, 50)}, ${params == null ? null : sql.json(params as never)}, ${str(b.interpretation, 50)}, ${ids.length},
 				 ${idsLiteral}::bigint[], ${evidence == null ? null : sql.json(evidence as never)}, ${engineVersion}, ${responseMs}, ${str(b.error, 2000)})
+			on conflict (id) do nothing
 			returning id
 		`;
-		return Response.json({ ok: true, id: Number(row.id) });
+		if (row) return Response.json({ ok: true, id: Number(row.id) });
+		// TASK-0048: el número ya existe. Del mismo turno (reintento) es un éxito; de otro, un conflicto que no se guarda ni se mezcla.
+		const [previa] = await sql<{ mismo: boolean }[]>`
+			select (session_ref is not distinct from ${str(b.session_ref, 200)} and n8n_execution_id is not distinct from ${str(b.n8n_execution_id, 100)}) as mismo
+			from cira_search_log where id = ${String(propio)}::bigint`;
+		return previa?.mismo ? Response.json({ ok: true, id: propio, repetido: true }) : bad('ese número ya es de otra búsqueda', 409);
 	} catch (e) {
 		return dbError(e);
 	} finally {
@@ -130,11 +140,14 @@ export async function handleSearchFeedback(request: Request, env: Env): Promise<
 	const sql = getSql(env);
 	try {
 		// La posición la calcula Postgres: por Hyperdrive el arreglo puede llegar como texto.
-		const [log] = await sql<{ pos: number | null }[]>`
-			select array_position(result_empresa_ids, ${empresaId ?? 0}::bigint) as pos
+		const [log] = await sql<{ pos: number | null; session_ref: string | null }[]>`
+			select array_position(result_empresa_ids, ${empresaId ?? 0}::bigint) as pos, session_ref
 			from cira_search_log where id = ${logId}
 		`;
-		if (!log) return bad('búsqueda no encontrada', 404);
+		// TASK-0048: el flujo responde antes de registrar. Un número suyo de hace un momento aún puede estar en camino: quien vota reintenta.
+		if (!log) return numeroDelFlujo(logId) && Date.now() - logId / 1000 < ESPERA_REGISTRO_MS ? Response.json({ ok: false, pendiente: true, error: 'búsqueda aún sin registrar' }, { status: 202, headers: { 'Retry-After': '1' } }) : bad('búsqueda no encontrada', 404);
+		// El voto es de quien hizo la búsqueda: la página envía su sesión como votante (con «#falta-N» si informa una empresa que falta).
+		if (numeroDelFlujo(logId) && log.session_ref !== voterRef.split('#')[0]) return bad('esa búsqueda es de otra sesión', 403);
 
 		let rank: number | null = null;
 		if (empresaId) {

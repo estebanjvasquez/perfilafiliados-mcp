@@ -13,6 +13,7 @@ import type { Env } from './index';
 import { getSql } from './db';
 import { buscarEmpresas } from './empresa-tools';
 import { cargarConocimiento } from './fuentes';
+import { hayWeb } from './conocimiento-web';
 import { cargarConfig, configDeBorrador, textoReglas, FUENTES, type ConfigBusqueda } from './config-busqueda';
 import { LIST_WEIGHTS } from './hybrid-search';
 import { ESTADOS_VENEZUELA } from './lugares/lugares.ts';
@@ -32,7 +33,8 @@ export async function handleReglas(request: Request, env: Env): Promise<Response
 	try {
 		const borradores = new URL(request.url).searchParams.get('borradores') === '1';
 		// Un fallo al leer las fuentes no debe dejar a CIRA sin sus reglas: se avisa aparte y quien consulta conserva lo que tenía.
-		const [config, conocimiento] = await Promise.all([cargarConfig(sql), cargarConocimiento(sql, borradores).catch(() => undefined)]);
+		const [config, manual, web] = await Promise.all([cargarConfig(sql), cargarConocimiento(sql, borradores).catch(() => undefined), hayWeb(sql).catch(() => false)]);
+		const conocimiento = manual && { ...manual, web };
 		return Response.json({ perfil: 'test', version: config.version, reglas: config.reglas.map((r) => r.texto), texto: textoReglas(config), ...(conocimiento === undefined ? { conocimiento_error: true } : { conocimiento }) });
 	} finally {
 		await sql.end({ timeout: 1 });

@@ -26,6 +26,7 @@ import { registerEmpresaTools } from './empresa-tools';
 import { registerIntentTools } from './intent-tools';
 import { resolveDebugSearch } from './debug-search';
 import { handleSearchLog, handleSearchFeedback } from './search-feedback';
+import { handleConocimientoBuscar, handleConsultaDocumental } from './conocimiento-web';
 import { handleReglas, handleInventario, handleVistaPrevia } from './config-rutas';
 
 export interface Env {
@@ -75,6 +76,14 @@ export default {
 		}
 		if (url.pathname === '/search-feedback' && request.method === 'POST') {
 			return handleSearchFeedback(request, env);
+		}
+
+		// TASK-0048: páginas públicas de la Cámara (Bearer MCP_TOKEN, solo n8n).
+		if (url.pathname === '/cira-conocimiento/buscar' && request.method === 'POST') {
+			return handleConocimientoBuscar(request, env);
+		}
+		if (url.pathname === '/cira-conocimiento/consulta' && request.method === 'POST') {
+			return handleConsultaDocumental(request, env);
 		}
 
 		// TASK-0041: configurador del buscador (perfil de prueba). Reglas: n8n (MCP_TOKEN); inventario y vista previa: el
