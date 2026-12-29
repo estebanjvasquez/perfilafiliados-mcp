@@ -61,6 +61,7 @@ try {
 	igual('con otras palabras', await primero('qué papeles necesito para inscribir mi empresa'), 'afiliacion#Requisitos');
 	igual('en inglés', await primero('what are the membership benefits'), 'afiliacion#Beneficios');
 	igual('capítulo', await primero('donde se reune el capitulo carabobo'), 'capitulos#Capítulo Carabobo');
+	igual('pregunta larga que sola no dice de qué habla', await primero('zzkq wwyx qqpl vvnm trrw', { previa: '¿Cómo me afilio a la Cámara?' }), await primero('¿Cómo me afilio a la Cámara?'));
 	igual('pregunta corta con la anterior', await primero('¿y los requisitos?', { previa: '¿Cómo me afilio a la Cámara?' }), 'afiliacion#Requisitos');
 	const r = await buscar('requisitos para afiliarse');
 	igual('forma del identificador', /^d\d+\.\d+-[0-9a-f]{8}$/.test(r.fragmentos[0].id), true);

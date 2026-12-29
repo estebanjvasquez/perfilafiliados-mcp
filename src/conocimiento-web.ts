@@ -50,6 +50,8 @@ const FAMILIAS = [
 	'categoria tipo clase modalidad nivel category type',
 	'calendario agenda programacion cronograma convocatoria proximo upcoming schedule calendar',
 	'fecha dia mes trimestre date dates',
+	'responder respuesta contestar demorar tardar plazo answer reply respond response deadline',
+	'empleo trabajo vacante vacantes puesto oferta contratar job jobs vacancy vacancies hiring',
 	'noticia nota comunicado boletin news newsletter',
 ].map((f) => f.split(' '));
 /** Quita terminaciones de género, número, verbo y derivación: «afiliarme», «afiliación» y «afiliadas» quedan en «afili». Nunca deja menos de 4 letras. */
@@ -145,6 +147,8 @@ export async function buscarFragmentos(sql: Sql, consulta: string, previa: strin
 				'publicado', publicado, 'comprobado', comprobado, 'valido_hasta', valido_hasta, 'cubre', cubre) order by pos) from todos) as filas,
 			(select json_agg(titulo) from (select distinct titulo from vigentes order by titulo limit 40) t) as indice`;
 	const filas = r.filas ?? [];
+	// «How long do they take to answer?»: no es corta, pero sola no dice de qué se habla.
+	if (!filas.length && previa && propios.length >= 4) return buscarFragmentos(sql, previa, null, limite);
 	let cupo = 7000;
 	const fragmentos = filas.filter((f) => (cupo -= f.texto.length) >= 0).map(({ documento_id, orden, huella, cubre: _c, ...f }) => ({ id: `d${documento_id}.${orden}-${huella.slice(0, 8)}`, ...f }));
 	const flojo = !filas.length || Math.max(...filas.map((f) => f.cubre)) < Math.ceil(grupos.length / 2);
