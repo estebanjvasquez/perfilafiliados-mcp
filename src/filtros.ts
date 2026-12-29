@@ -174,13 +174,14 @@ export function filtrosAcotan(f: Filtros | undefined): boolean {
 }
 
 /** Por empresa, la experiencia que prueba el filtro (la más reciente). Solo lee. */
-export async function evidenciaFiltros(sql: Sql, p: FiltrosPreparados, ids: (string | number)[]) {
+export async function evidenciaFiltros(sql: Sql, p: FiltrosPreparados, ids: (string | number)[], tema: string[] | null = null) {
 	const m = new Map<string, { experiencia_id: number; anio: string | null; fragmento: string }>();
 	if (!p.expCond || ids.length === 0) return m;
+	const conTema = tema ? sql`and unaccent(lower(x.descripcion)) ~* ${`\\m(${tema.map((t) => plano(t).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`}` : sql``;
 	const filas = await sql<{ empresa_id: number; id: number; exp_year: string | null; descripcion: string }[]>`
 		select distinct on (x.empresa_id) x.empresa_id, x.id, x.exp_year, x.descripcion
 		from empresa_experiencias x
-		where x.empresa_id in ${sql(ids.map(Number))} and (${p.expCond})
+		where x.empresa_id in ${sql(ids.map(Number))} and (${p.expCond}) ${conTema}
 		order by x.empresa_id, x.exp_year desc nulls last, x.id`;
 	for (const r of filas) m.set(String(r.empresa_id), { experiencia_id: r.id, anio: r.exp_year, fragmento: r.descripcion.slice(0, 280) });
 	return m;

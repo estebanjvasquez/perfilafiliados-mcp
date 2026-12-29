@@ -13,7 +13,7 @@ const [laravel, casos, url] = process.argv.slice(2);
 if (!url || !/127\.0\.0\.1|localhost/.test(url)) { console.error('Hace falta la dirección LOCAL de una base desechable.'); process.exit(2); }
 const dir = mkdtempSync(join(tmpdir(), 't48-'));
 const salida = join(dir, 'w.mjs');
-buildSync({ stdin: { contents: `export * from './conocimiento-web'; export * from './evidencias'; export * from './search-feedback';`, resolveDir: resolve('src'), loader: 'ts' }, bundle: true, format: 'esm', platform: 'node', outfile: salida, banner: { js: `import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);` } });
+buildSync({ stdin: { contents: `export * from './conocimiento-web'; export * from './evidencias'; export * from './search-feedback'; export { evidenciaFiltros } from './filtros';`, resolveDir: resolve('src'), loader: 'ts' }, bundle: true, format: 'esm', platform: 'node', outfile: salida, banner: { js: `import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);` } });
 const w = await import(pathToFileURL(salida));
 
 const sql = postgres(url, { max: 8, onnotice: () => {} });
@@ -107,6 +107,13 @@ try {
 	const m = await w.comprobarCondiciones(sql, [1, 2, 2], [{ id: 'r1', textos: ['lago de maracaibo'] }, { id: 'r2', textos: ['iso 9001'] }, { id: 'r3', textos: ['api q1'] }, { id: 'r4', textos: ['buceo'] }]);
 	igual('experiencia: trae la frase que prueba', [Object.keys(m.get('1')), m.get('1').r1[0].texto.includes('Lago de Maracaibo'), m.get('1').r1[0].texto.length <= 282, m.get('1').r1[0].fecha], [['r1'], true, true, '2024']);
 	igual('certificaciones', [m.get('2').r2[0].texto, m.get('2').r3[0].texto, m.get('2').r1], ['ISO 9001', 'API Q1 vigente', undefined]);
+
+	// Tema, lugar y fecha en la misma obra
+	await sql`insert into empresas values (3, 'ZZZ Tres'), (4, 'ZZZ Cuatro')`;
+	await sql`insert into empresa_experiencias (empresa_id, exp_year, descripcion) values (3, '2012', 'Construcción de gasoducto en Monagas'), (3, '2022', 'Mantenimiento de tanques en Zulia'), (4, '2021', 'Construcción de GASODUCTOS en Zulia'), (4, '2023', 'Pintura de tanques en Zulia')`;
+	const fx = { expCond: sql`unaccent(lower(x.descripcion)) ~* '\\mzulia' and x.exp_year::int >= 2021` }, sin = await w.evidenciaFiltros(sql, fx, [3, 4]), conTema = await w.evidenciaFiltros(sql, fx, [3, 4], ['gasoduct', 'línea de gas (alta)']);
+	igual('sin tema: la obra más reciente, como antes', [sin.get('3').anio, sin.get('4').anio], ['2022', '2023']);
+	igual('con tema: solo la obra que reúne todo', [conTema.has("3"), conTema.get("4").anio], [false, '2021']);
 
 	// Búsqueda registrada tarde, votos y sesiones
 	const id = Date.now() * 1000 + 3, log = { id, session_ref: 'sesion-A', n8n_execution_id: '10', user_input: 'ZZZ', result_empresa_ids: [1, 2] };

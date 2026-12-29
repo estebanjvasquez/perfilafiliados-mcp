@@ -378,6 +378,7 @@ const SEARCH_INPUT = {
 		'TASK-0042: filtros obligatorios tipados (sede, sector, experiencia con lugar y años, ids). Se aplican antes de ordenar y cortar y nunca se relajan; campos desconocidos se rechazan. Sin este parámetro la búsqueda no cambia.'
 	),
 	comprobar: COMPROBAR_SCHEMA.optional().describe('TASK-0048: condiciones por comprobar. Cada empresa trae en `comprobado` los textos de experiencias y certificaciones que las mencionan. Sin este parámetro la respuesta no cambia.'),
+	tema_proyecto: z.array(z.string().trim().min(3).max(80)).min(1).max(12).optional().describe('TASK-0048: con filtros.experiencia, dice en `mismo_proyecto` si la obra que cumple lugar y fecha también menciona el tema. No filtra ni ordena.'),
 	ramas: z
 		.boolean()
 		.optional()
@@ -396,7 +397,7 @@ export type BuscarArgs = z.infer<typeof SEARCH_OBJECT>;
  */
 export async function buscarEmpresas(env: Env, args: BuscarArgs, configForzada?: ConfigBusqueda | null) {
 	let { query } = args;
-	const { sector, ciudad, lugar, categoria_codigo, tipo_oferta, limit, resolvedPhrases, explain, grupos, debug, perfil, filtros, ramas, comprobar } = args;
+	const { sector, ciudad, lugar, categoria_codigo, tipo_oferta, limit, resolvedPhrases, explain, grupos, debug, perfil, filtros, ramas, comprobar, tema_proyecto } = args;
 	if (!query && !sector && !ciudad && !lugar && !categoria_codigo && !filtrosAcotan(filtros)) {
 		return {
 			content: [
@@ -474,7 +475,9 @@ export async function buscarEmpresas(env: Env, args: BuscarArgs, configForzada?:
 		const evitado = respaldo && !!fx.filtros.sin_ampliar;
 		const filas = (evitado ? [] : resultados) as { id: number | string }[];
 		const ev = await evidenciaFiltros(sql, fx, filas.map((r) => r.id));
-		const conEv = filas.map((r) => (ev.has(String(r.id)) ? { ...r, filtro_evidencia: ev.get(String(r.id)) } : r));
+		// TASK-0048: si la misma obra que cumple lugar y fecha también trata del tema, esa es la prueba que se muestra.
+		const mismas = tema_proyecto && fx.expCond ? await evidenciaFiltros(sql, fx, filas.map((r) => r.id), tema_proyecto) : null;
+		const conEv = filas.map((r) => { const k = String(r.id); return ev.has(k) ? { ...r, filtro_evidencia: mismas?.get(k) ?? ev.get(k), ...(mismas ? { mismo_proyecto: mismas.has(k) } : {}) } : r; });
 		const meta = { aplicados: fx.filtros, terminos: Object.fromEntries(Object.entries(fx.terminos).map(([k, v]) => [k, v.length])), respaldo_evitado: evitado };
 		const cuerpo = { resultados: conEv, ...(lugar && plan ? { lugar: { ...plan.meta, respaldo: evitado ? false : respaldo } } : {}), filtros: meta };
 		return { content: [{ type: 'text' as const, text: JSON.stringify(cuerpo, null, 2) }] };
