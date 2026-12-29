@@ -14,5 +14,7 @@ export function getSql(env: Env) {
 		// muchas prepared statements simultaneas desde el edge.
 		max: 5,
 		fetch_types: false,
+		// Los avisos de PostgreSQL (p. ej. «solo palabras vacías») no son errores y ensucian el registro del Worker.
+		onnotice: () => {},
 	});
 }
