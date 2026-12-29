@@ -80,10 +80,10 @@ export default {
 
 		// TASK-0048: páginas públicas de la Cámara (Bearer MCP_TOKEN, solo n8n).
 		if (url.pathname === '/cira-conocimiento/buscar' && request.method === 'POST') {
-			return handleConocimientoBuscar(request, env);
+			return handleConocimientoBuscar(request, env, ctx);
 		}
 		if (url.pathname === '/cira-conocimiento/consulta' && request.method === 'POST') {
-			return handleConsultaDocumental(request, env);
+			return handleConsultaDocumental(request, env, ctx);
 		}
 
 		// TASK-0041: configurador del buscador (perfil de prueba). Reglas: n8n (MCP_TOKEN); inventario y vista previa: el
@@ -136,7 +136,7 @@ async function handleMcp(request: Request, env: Env, ctx: ExecutionContext): Pro
 	const handler = createMcpHandler(() => {
 		const server = new McpServer({ name: 'perfilafiliados-taxonomy-mcp', version: '0.1.0' });
 		registerTaxonomyTools(server, env);
-		registerEmpresaTools(server, env);
+		registerEmpresaTools(server, env, ctx);
 		registerIntentTools(server, env);
 
 		return server;

@@ -8,7 +8,7 @@
  * mismo dato que usa /debug-search), y agrega una consulta aparte, solo para las empresas ya
  * devueltas, que dice qué campo concreto coincidió en la lista `structured` (la lista sigue igual).
  */
-import type { getSql } from './db';
+import { enLote, type getSql } from './db';
 import {
 	isDirectEvidenceList,
 	LIST_TIER,
@@ -22,6 +22,7 @@ import {
 } from './hybrid-search';
 
 type Sql = ReturnType<typeof getSql>;
+type Campo = { id: number; name: string };
 
 export type ExplainKind = 'coincide' | 'capacidad_cpv' | 'similar' | 'relacionado';
 
@@ -117,31 +118,31 @@ async function structuredFields(sql: Sql, phrase: string, ids: string[]): Promis
 
 	const [names, services, sectors, certs, sust, declared] = await Promise.all([
 		phrase.length >= NAME_SUBSTRING_MIN_LENGTH
-			? sql<{ id: number; name: string }[]>`select id, name from empresas where id in ${sql(ids)} and unaccent(name) ilike unaccent(${like})`
+			? enLote<Campo>(sql, 'campo', sql`select id, name from empresas where id in ${sql(ids)} and unaccent(name) ilike unaccent(${like})`, 10)
 			: Promise.resolve([] as { id: number; name: string }[]),
-		sql<{ id: number; name: string }[]>`
+		enLote<Campo>(sql, 'campo', sql`
 			select distinct ess.empresa_id as id, sv.name
 			from empresa_sector_service ess join services sv on sv.id = ess.service_id
-			where ess.empresa_id in ${sql(ids)} and unaccent(sv.name) ilike unaccent(${like})`,
-		sql<{ id: number; name: string }[]>`
+			where ess.empresa_id in ${sql(ids)} and unaccent(sv.name) ilike unaccent(${like})`, 10),
+		enLote<Campo>(sql, 'campo', sql`
 			select distinct ess.empresa_id as id, s.name
 			from empresa_sector_service ess join services sv on sv.id = ess.service_id join sectors s on s.id = sv.sectors_id
-			where ess.empresa_id in ${sql(ids)} and unaccent(s.name) ilike unaccent(${like})`,
+			where ess.empresa_id in ${sql(ids)} and unaccent(s.name) ilike unaccent(${like})`, 10),
 		sql<{ id: number; otras: string | null }[]>`
 			select empresa_id as id, otras_certificaciones as otras from empresa_certifications
 			where empresa_id in ${sql(ids)} and unaccent(coalesce(otras_certificaciones, '')) ilike unaccent(${like})`,
-		sql<{ id: number; name: string }[]>`
+		enLote<Campo>(sql, 'campo', sql`
 			select distinct esa.empresa_id as id, sa.name
 			from empresa_sustainability_areas esa join sustainability_areas sa on sa.id = esa.area_id
-			where esa.empresa_id in ${sql(ids)} and (unaccent(sa.name) ilike unaccent(${like}) or unaccent(coalesce(sa.synonyms, '')) ilike unaccent(${like}))`,
-		sql<{ id: number; principal: string | null; secundario: string | null }[]>`
+			where esa.empresa_id in ${sql(ids)} and (unaccent(sa.name) ilike unaccent(${like}) or unaccent(coalesce(sa.synonyms, '')) ilike unaccent(${like}))`, 10),
+		enLote<{ id: number; principal: string | null; secundario: string | null }>(sql, 'declarado', sql`
 			select e.id,
 				case when unaccent(coalesce(sp.name, '')) ilike unaccent(${like}) then sp.name end as principal,
 				case when unaccent(coalesce(ss.name, '')) ilike unaccent(${like}) then ss.name end as secundario
 			from empresas e
 			left join sectors sp on sp.id = e.sector_principal_id
 			left join sectors ss on ss.id = e.sector_secundario_id
-			where e.id in ${sql(ids)}`,
+			where e.id in ${sql(ids)}`),
 	]);
 
 	for (const r of names) add(String(r.id), 'Nombre de la empresa', String(r.name).trim());
@@ -165,13 +166,13 @@ async function structuredFields(sql: Sql, phrase: string, ids: string[]): Promis
 async function fulltextFragments(sql: Sql, phrase: string, ids: string[]): Promise<Map<string, { words: string[]; fragment: string }>> {
 	const out = new Map<string, { words: string[]; fragment: string }>();
 	if (ids.length === 0) return out;
-	const rows = await sql<{ id: number; frag: string }[]>`
+	const rows = await enLote<{ id: number; frag: string }>(sql, 'fragmento', sql`
 		select empresa_id as id,
 			ts_headline('spanish', unaccent(document), websearch_to_tsquery('spanish', unaccent(${phrase})),
 				'StartSel=«, StopSel=», MaxFragments=2, MaxWords=12, MinWords=4, FragmentDelimiter=" … "') as frag
 		from empresa_search_documents
 		where empresa_id in ${sql(ids)}
-	`;
+	`);
 	for (const r of rows) {
 		const frag = String(r.frag ?? '').replace(/\s+/g, ' ').trim();
 		const words = Array.from(new Set(Array.from(frag.matchAll(/«([^»]+)»/g), (m) => m[1].toLowerCase())));
@@ -209,18 +210,19 @@ export async function buildExplanations(
 	const withFragments = options.fulltextFragments !== false;
 
 	// Detalle de campo para la lista structured, una consulta por frase y solo si hace falta.
-	const structuredByPhrase = await Promise.all(
+	const structuredP = Promise.all(
 		phraseDetails.map((d, i) => {
 			const ids = orderedIds.filter((id) => d.namedLists.structured.some((r) => String(r.empresa_id) === id));
 			return ids.length ? structuredFields(sql, phrases[i], ids) : Promise.resolve(new Map<string, { fuente: string; detalle: string }[]>());
 		})
 	);
-	const fulltextByPhrase = await Promise.all(
+	const fulltextP = Promise.all(
 		phraseDetails.map((d, i) => {
 			const ids = withFragments ? orderedIds.filter((id) => d.namedLists.fulltext.some((r) => String(r.empresa_id) === id)) : [];
 			return ids.length ? fulltextFragments(sql, phrases[i], ids) : Promise.resolve(new Map<string, { words: string[]; fragment: string }>());
 		})
 	);
+	const [structuredByPhrase, fulltextByPhrase] = await Promise.all([structuredP, fulltextP]);
 	const positions = phraseDetails.map(positionsByList);
 	const contributionsByPhrase = phraseDetails.map((d) => new Map(Array.from(d.perEmpresaContributions.entries()).map(([k, v]) => [String(k), v])));
 

@@ -77,27 +77,29 @@ export interface FiltrosPreparados {
 	filtros: Filtros;
 }
 
-/** Términos de un estado en el texto de las experiencias: el estado, sus ciudades de nombre único y su catálogo. */
-async function terminosEstado(sql: Sql, estado: string): Promise<string[]> {
-	const filas = await sql<{ city_name: string }[]>`
-		select c.city_name from cities c join states s on s.id = c.states_id
-		where unaccent(lower(s.state_name)) = ${plano(estado)} and length(c.city_name) >= 4
-			and unaccent(lower(c.city_name)) not in (
-				select unaccent(lower(city_name)) from cities group by unaccent(lower(city_name)) having count(distinct states_id) > 1
-			)`;
-	const t = new Set([plano(estado), ...filas.map((f) => plano(f.city_name)), ...(CATALOGO_POR_ESTADO.get(plano(estado)) ?? [])]);
-	return [...t].filter((x) => x.length >= 4);
-}
-
-async function esEstado(sql: Sql, texto: string) {
-	const [r] = await sql<{ n: number }[]>`select count(*)::int as n from states where unaccent(lower(state_name)) = ${plano(texto)}`;
-	return r.n > 0;
+/**
+ * Términos de un estado en el texto de las experiencias: el estado, sus ciudades de nombre único y su catálogo. `es`: si el texto es un estado
+ * (TASK-0048: en la misma consulta).
+ */
+async function terminosEstado(sql: Sql, estado: string): Promise<{ es: boolean; terminos: string[] }> {
+	const [f] = await sql<{ es: boolean; ciudades: string[] | null }[]>`
+		select exists (select 1 from states where unaccent(lower(state_name)) = ${plano(estado)}) as es,
+			(select json_agg(c.city_name) from cities c join states s on s.id = c.states_id
+			where unaccent(lower(s.state_name)) = ${plano(estado)} and length(c.city_name) >= 4
+				and unaccent(lower(c.city_name)) not in (
+					select unaccent(lower(city_name)) from cities group by unaccent(lower(city_name)) having count(distinct states_id) > 1
+				)) as ciudades`;
+	const t = new Set([plano(estado), ...(f.ciudades ?? []).map(plano), ...(CATALOGO_POR_ESTADO.get(plano(estado)) ?? [])]);
+	return { es: f.es, terminos: [...t].filter((x) => x.length >= 4) };
 }
 
 /** Convierte los filtros en condiciones SQL sobre `e` (empresas), `c` (cities) y `st` (states). */
 export async function prepararFiltros(sql: Sql, f: Filtros): Promise<FiltrosPreparados> {
 	const cond: Fragmento[] = [];
 	const terminos: Record<string, string[]> = {};
+	// TASK-0048: todos los lugares a la vez, antes de armar las condiciones.
+	const nombrados = [...new Set([...(f.experiencia?.estados ?? []), ...(f.lugar_cualquiera ?? [])])];
+	const porLugar = new Map(await Promise.all(nombrados.map(async (s) => [s, await terminosEstado(sql, s)] as const)));
 	// TASK-0047: el sector de una empresa es el de sus servicios y también su sector principal o secundario. Muchas solo tienen el principal.
 	const sectorCond = (s: string) => sql`(exists (
 		select 1 from empresa_sector_service ess join services sv on sv.id = ess.service_id join sectors s on s.id = sv.sectors_id
@@ -126,7 +128,7 @@ export async function prepararFiltros(sql: Sql, f: Filtros): Promise<FiltrosPrep
 		if (x.estados) {
 			const pats: string[] = [];
 			for (const s of x.estados) {
-				terminos[s] = await terminosEstado(sql, s);
+				terminos[s] = porLugar.get(s)!.terminos;
 				pats.push(...terminos[s]);
 			}
 			partes.push(sql`unaccent(lower(x.descripcion)) ~* ${patron(pats)}`);
@@ -143,7 +145,7 @@ export async function prepararFiltros(sql: Sql, f: Filtros): Promise<FiltrosPrep
 		const alguno: Fragmento[] = [];
 		const pats: string[] = [];
 		for (const l of f.lugar_cualquiera) {
-			const t = (await esEstado(sql, l)) ? await terminosEstado(sql, l) : [plano(l)];
+			const { es, terminos: suyos } = porLugar.get(l)!, t = es ? suyos : [plano(l)];
 			terminos[l] = t;
 			pats.push(...t);
 			alguno.push(sql`unaccent(lower(st.state_name)) = ${plano(l)}`, sql`unaccent(lower(c.city_name)) = ${plano(l)}`);

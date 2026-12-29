@@ -1,5 +1,5 @@
 import type { Env } from './index';
-import { getSql } from './db';
+import { enLote, getSql } from './db';
 import { extractEmbeddingVectors } from './taxonomy-tools';
 import { resolveCanonicalQueryWithSql, loadSettings, flagEnabled, weightOf, type CanonicalSearchContext } from './canonical-expansion';
 import { categoriasDe, type ConfigBusqueda, type Fuente } from './config-busqueda';
@@ -194,6 +194,8 @@ export type PhraseOptions = {
 	 * intercalan, sin sumar dos veces.
 	 */
 	variantes?: string[];
+	/** TASK-0048: vectores compartidos por toda la búsqueda (ver `embebedor`). */
+	embeber?: Embeber;
 };
 
 /** Intercala listas ordenadas (1.º de cada una, 2.º de cada una...), sin repetir empresa y con el mismo tope. */
@@ -323,6 +325,32 @@ export async function embedPhrase(env: Env, phrase: string): Promise<string | nu
 	return extractEmbeddingVectors(result)[0] ?? null;
 }
 
+/**
+ * TASK-0048: vectores ya calculados en este isolate, por texto exacto. El vector depende solo del modelo y del texto (no de la base, de quien
+ * pregunta ni de permisos), así que no caduca: se vacía con cada versión del Worker. Las llamadas en curso se comparten solo dentro de la misma
+ * petición: en Workers una petición no puede esperar la E/S de otra.
+ */
+const VECTORES = new Map<string, string>();
+const MAX_VECTORES = 300;
+export type Embeber = (texto: string) => Promise<string | null>;
+export function embebedor(env: Env): Embeber {
+	const enCurso = new Map<string, Promise<string | null>>();
+	return (texto) => {
+		let p = enCurso.get(texto);
+		if (!p) {
+			const listo = VECTORES.get(texto);
+			if (listo) { VECTORES.delete(texto); VECTORES.set(texto, listo); }
+			p = listo ? Promise.resolve(listo) : embedPhrase(env, texto).then((v) => {
+				if (v) { VECTORES.set(texto, v); if (VECTORES.size > MAX_VECTORES) VECTORES.delete(VECTORES.keys().next().value!); }
+				return v;
+			});
+			p.catch(() => {}); // quien lo espera recibe el error
+			enCurso.set(texto, p);
+		}
+		return p;
+	};
+}
+
 // Fase MCP-7.2 (17 sep 2026): longitud mínima para matchear el NOMBRE de empresa por substring -
 // defensa contra la colisión recurrente "represas"~"REPRESENTACIONES..." (5 causas raíz DISTINTAS
 // de la MISMA colisión de fondo a lo largo del proyecto: Fase MCP-4.8/5.4/6.1/7/7.2). Esta vez el
@@ -352,7 +380,7 @@ export const NAME_SUBSTRING_MIN_LENGTH = 7;
 type LegacyRow = { empresa_id: number; tier: number; matched: number; total: number; principal: string | null; secundario: string | null };
 
 async function legacySectorServiceRows(sql: ReturnType<typeof getSql>, like: string): Promise<LegacyRow[]> {
-	return sql<LegacyRow[]>`
+	return enLote<LegacyRow>(sql, 'sector', sql`
 		with svc as (
 			select ess.empresa_id,
 				count(distinct sv.id)::int as total,
@@ -381,7 +409,7 @@ async function legacySectorServiceRows(sql: ReturnType<typeof getSql>, like: str
 				or unaccent(coalesce(sp.name, '')) ilike unaccent(${like})
 				or unaccent(coalesce(ss.name, '')) ilike unaccent(${like}))
 		order by tier, (coalesce(svc.matched, 0)::float / nullif(svc.total, 0)) desc nulls last, svc.matched desc nulls last, e.id
-	`;
+	`);
 }
 
 /** Mínimo de la proporción de servicios en lo buscado para considerar a la empresa especializada. */
@@ -407,36 +435,38 @@ function sectorFocusList(rows: LegacyRow[], phrase: string): Evidence[] {
 	return out;
 }
 
-async function structuredList(sql: ReturnType<typeof getSql>, phrase: string, legacy: LegacyRow[]): Promise<Evidence[]> {
+async function structuredList(sql: ReturnType<typeof getSql>, phrase: string, legacyP: Promise<LegacyRow[]>): Promise<Evidence[]> {
 	const like = '%' + phrase + '%';
-	const nameRows =
+	const nameRowsP =
 		phrase.length >= NAME_SUBSTRING_MIN_LENGTH
-			? await sql<{ empresa_id: number }[]>`
+			? enLote<{ empresa_id: number }>(sql, 'ids', sql`
 				select distinct e.id as empresa_id
 				from empresas e
 				where e.status_id = 1 and unaccent(e.name) ilike unaccent(${like})
-			`
+			`, 12)
 			: [];
-
-	const serviceSectorRows = legacy.map((r) => ({ empresa_id: r.empresa_id }));
 
 	const normalized = phrase.toLowerCase().replace(/[^a-z0-9]/g, '');
 	const certColumns = ['iso9001', 'iso14001', 'iso45001', 'iso27001', 'iso50001', 'iso17025', 'iso37001', 'dun', 'ovid', 'pmi'];
 	const matchedCertColumn = certColumns.find((c) => normalized.includes(c)) ?? null;
 
-	const certRows = matchedCertColumn
-		? await sql<{ empresa_id: number }[]>`select empresa_id from empresa_certifications where ${sql(matchedCertColumn)} = true`
-		: await sql<{ empresa_id: number }[]>`
+	const certRowsP = matchedCertColumn
+		? enLote<{ empresa_id: number }>(sql, 'ids', sql`select empresa_id from empresa_certifications where ${sql(matchedCertColumn)} = true`, 12)
+		: enLote<{ empresa_id: number }>(sql, 'ids', sql`
 			select empresa_id from empresa_certifications
 			where unaccent(coalesce(otras_certificaciones, '')) ilike unaccent(${like})
-		`;
+		`, 12);
 
-	const sustRows = await sql<{ empresa_id: number }[]>`
+	const sustRowsP = enLote<{ empresa_id: number }>(sql, 'ids', sql`
 		select distinct esa.empresa_id
 		from empresa_sustainability_areas esa
 		join sustainability_areas sa on sa.id = esa.area_id
 		where unaccent(sa.name) ilike unaccent(${like}) or unaccent(coalesce(sa.synonyms, '')) ilike unaccent(${like})
-	`;
+	`, 12);
+
+	// TASK-0048: las cuatro son independientes; antes iban una tras otra.
+	const [nameRows, legacy, certRows, sustRows] = await Promise.all([nameRowsP, legacyP, certRowsP, sustRowsP]);
+	const serviceSectorRows = legacy.map((r) => ({ empresa_id: r.empresa_id }));
 
 	const label = matchedCertColumn ? `coincide con la certificación ${matchedCertColumn.toUpperCase()}` : `coincide con "${phrase}"`;
 
@@ -457,12 +487,12 @@ async function lexicalExperienciaList(sql: ReturnType<typeof getSql>, phrase: st
 	// TASK-0029: en el modo de dos grupos el orden es determinista (`order by id`, el orden de carga). Sin él,
 	// Postgres devuelve las 20 primeras filas que encuentra, que pueden cambiar entre ejecuciones (TASK-0028 §7).
 	const rows = ordered
-		? await sql<{ id: number; empresa_id: number; descripcion: string }[]>`
+		? await enLote<{ id: number; empresa_id: number; descripcion: string }>(sql, 'experiencia', sql`
 			select id, empresa_id, descripcion from empresa_experiencias
 			where unaccent(descripcion) ilike unaccent(${'%' + phrase + '%'})
 			order by id
 			limit 20
-		`
+		`)
 		: await sql<{ id: number; empresa_id: number; descripcion: string }[]>`
 			select empresa_id, descripcion from empresa_experiencias
 			where unaccent(descripcion) ilike unaccent(${'%' + phrase + '%'})
@@ -490,7 +520,7 @@ async function branchTaxonomyList(sql: ReturnType<typeof getSql>, phrase: string
 	if (plana.length < 4) return [];
 	const patron = '\\m' + plana.replace(/[^a-z0-9 ]/g, (c) => '\\' + c).replace(/\s+/g, '\\s+');
 	const compuesto = '[,;/&]| y | e | o | and | or ';
-	const rows = await sql<{ empresa_id: number; name: string; superior: string }[]>`
+	const rows = await enLote<{ empresa_id: number; name: string; superior: string }>(sql, 'ramas', sql`
 		with recursive coincide as (
 			select tc.id, tc.level, coalesce(es.name, tc.code) as superior
 			from taxonomy_categories tc
@@ -518,13 +548,13 @@ async function branchTaxonomyList(sql: ReturnType<typeof getSql>, phrase: string
 			order by etc.empresa_id, d.level desc, tc.code
 		) mejor
 		order by level desc, empresa_id
-	`;
+	`);
 	return rows.map((r) => ({ empresa_id: r.empresa_id, label: `coincide con "${phrase}" (categoría CPV: ${String(r.superior).trim()} › ${String(r.name).trim()})` }));
 }
 
 async function lexicalTaxonomyList(sql: ReturnType<typeof getSql>, phrase: string): Promise<Evidence[]> {
 	const like = '%' + phrase + '%';
-	const rows = await sql<{ empresa_id: number; name: string }[]>`
+	const rows = await enLote<{ empresa_id: number; name: string }>(sql, 'categoria', sql`
 		select distinct etc.empresa_id, coalesce(tt.name, tc.code) as name
 		from empresa_taxonomy_category etc
 		join taxonomy_categories tc on tc.id = etc.category_id
@@ -538,7 +568,7 @@ async function lexicalTaxonomyList(sql: ReturnType<typeof getSql>, phrase: strin
 				or unaccent(coalesce(tt_en.name, '')) ilike unaccent(${like})
 				or unaccent(coalesce(syn.term, '')) ilike unaccent(${like})
 			)
-	`;
+	`);
 	return rows.map((r) => ({ empresa_id: r.empresa_id, label: `coincide con "${phrase}" (categoría CPV: ${r.name})` }));
 }
 
@@ -550,12 +580,12 @@ async function lexicalTaxonomyList(sql: ReturnType<typeof getSql>, phrase: strin
 async function canonicalCpvList(sql: ReturnType<typeof getSql>, ctx: CanonicalSearchContext): Promise<Evidence[]> {
 	if (ctx.directCpvCodes.length === 0) return [];
 
-	const rows = await sql<{ empresa_id: number; cpv_code: string }[]>`
+	const rows = await enLote<{ empresa_id: number; cpv_code: string }>(sql, 'cpv', sql`
 		select distinct etc.empresa_id, tc.code as cpv_code
 		from empresa_taxonomy_category etc
 		join taxonomy_categories tc on tc.id = etc.category_id
 		where tc.code in ${sql(ctx.directCpvCodes)}
-	`;
+	`);
 	// Una empresa puede tener MÁS de uno de los `directCpvCodes` a la vez (ej. dos códigos hermanos
 	// de un mismo concepto tras el fix de Fase 24) - dedup por empresa acá, quedándose con el primer
 	// cpv_code visto, para no duplicar su fila dentro de ESTA MISMA lista (el `distinct etc.empresa_id`
@@ -612,12 +642,12 @@ async function canonicalRelatedList(
 		if (ctx.relatedWeight < minRelationConfidence) return [];
 	}
 
-	const rows = await sql<{ empresa_id: number; cpv_code: string }[]>`
+	const rows = await enLote<{ empresa_id: number; cpv_code: string }>(sql, 'cpv', sql`
 		select distinct etc.empresa_id, tc.code as cpv_code
 		from empresa_taxonomy_category etc
 		join taxonomy_categories tc on tc.id = etc.category_id
 		where tc.code in ${sql(ctx.relatedCpvCodes)}
-	`;
+	`);
 	const conceptLabel = ctx.canonicalConcepts[0] ? ` (familia relacionada con: ${ctx.canonicalConcepts[0]})` : '';
 	const byEmpresa = new Map<number, string>();
 	for (const r of rows) if (!byEmpresa.has(r.empresa_id)) byEmpresa.set(r.empresa_id, r.cpv_code);
@@ -635,19 +665,19 @@ async function canonicalRelatedList(
 }
 
 async function fullTextList(sql: ReturnType<typeof getSql>, phrase: string): Promise<Evidence[]> {
-	const rows = await sql<{ empresa_id: number }[]>`
+	const rows = await enLote<{ empresa_id: number }>(sql, 'texto', sql`
 		select esd.empresa_id
 		from empresa_search_documents esd, websearch_to_tsquery('spanish', unaccent(${phrase})) q
 		where esd.search_vector @@ q
 		order by ts_rank_cd(esd.search_vector, q, 1) desc
 		limit ${FULLTEXT_LIMIT}
-	`;
+	`);
 	return rows.map((r) => ({ empresa_id: r.empresa_id, label: `coincide en texto con "${phrase}"` }));
 }
 
 /** Patrón compartido por las 3 listas vectoriales: mejor score POR EMPRESA primero (subconsulta), recién ahí orden+limit globales - un `LIMIT` aplicado antes de reordenar por score devuelve filas casi arbitrarias (bug real encontrado calibrando esta fase). */
 async function vectorServiceList(sql: ReturnType<typeof getSql>, vector: string, phrase: string): Promise<Evidence[]> {
-	const rows = await sql<{ empresa_id: number; name: string; score: number }[]>`
+	const rows = await enLote<{ empresa_id: number; name: string; score: number }>(sql, 'vector', sql`
 		select empresa_id, score, name from (
 			select distinct on (ess.empresa_id) ess.empresa_id, sv.name, (se.embedding <=> ${vector}::vector) as score
 			from service_embeddings se
@@ -658,12 +688,12 @@ async function vectorServiceList(sql: ReturnType<typeof getSql>, vector: string,
 		) best
 		order by score asc
 		limit ${SERVICE_VECTOR_LIMIT}
-	`;
+	`);
 	return rows.map((r) => ({ empresa_id: r.empresa_id, label: `similar a "${phrase}" (servicio: ${r.name})`, distance: Number(r.score) }));
 }
 
 async function vectorTaxonomyList(sql: ReturnType<typeof getSql>, vector: string, phrase: string): Promise<Evidence[]> {
-	const rows = await sql<{ empresa_id: number; name: string; score: number }[]>`
+	const rows = await enLote<{ empresa_id: number; name: string; score: number }>(sql, 'vector', sql`
 		select empresa_id, score, name from (
 			select distinct on (etc.empresa_id) etc.empresa_id, coalesce(tt.name, tc.code) as name, (tce.embedding <=> ${vector}::vector) as score
 			from taxonomy_category_embeddings tce
@@ -675,12 +705,12 @@ async function vectorTaxonomyList(sql: ReturnType<typeof getSql>, vector: string
 		) best
 		order by score asc
 		limit ${TAXONOMY_VECTOR_LIMIT}
-	`;
+	`);
 	return rows.map((r) => ({ empresa_id: r.empresa_id, label: `similar a "${phrase}" (categoría CPV: ${r.name})`, distance: Number(r.score) }));
 }
 
 async function vectorExperienciaList(sql: ReturnType<typeof getSql>, vector: string, phrase: string): Promise<Evidence[]> {
-	const rows = await sql<{ empresa_id: number; descripcion: string; id: number; score: number }[]>`
+	const rows = await enLote<{ empresa_id: number; descripcion: string; id: number; score: number }>(sql, 'vector exp', sql`
 		select empresa_id, score, descripcion, id from (
 			select distinct on (ee.empresa_id) ee.empresa_id, ee.descripcion, ee.id, (eee.embedding <=> ${vector}::vector) as score
 			from empresa_experiencia_embeddings eee
@@ -690,7 +720,7 @@ async function vectorExperienciaList(sql: ReturnType<typeof getSql>, vector: str
 		) best
 		order by score asc
 		limit ${EXPERIENCIA_VECTOR_LIMIT}
-	`;
+	`);
 	return rows.map((r) => ({
 		empresa_id: r.empresa_id,
 		label: `similar a "${phrase}" (experiencia: ${truncate(r.descripcion)})`,
@@ -709,7 +739,7 @@ async function vectorExperienciaList(sql: ReturnType<typeof getSql>, vector: str
  */
 async function fulltextCatalogIds(sql: ReturnType<typeof getSql>, phrase: string, ids: number[]): Promise<Set<number>> {
 	if (ids.length === 0) return new Set();
-	const rows = await sql<{ empresa_id: number }[]>`
+	const rows = await enLote<{ empresa_id: number }>(sql, 'catalogo', sql`
 		with recursive exps as (
 			select ee.empresa_id, ee.descripcion,
 				row_number() over (partition by ee.empresa_id order by length(ee.descripcion) desc, ee.id) as rn
@@ -726,7 +756,7 @@ async function fulltextCatalogIds(sql: ReturnType<typeof getSql>, phrase: string
 		select f.empresa_id
 		from final f, websearch_to_tsquery('spanish', unaccent(${phrase})) q
 		where to_tsvector('spanish', unaccent(f.doc)) @@ q
-	`;
+	`);
 	return new Set(rows.map((r) => Number(r.empresa_id)));
 }
 
@@ -800,53 +830,65 @@ export async function computePhraseEvidence(
 	const on = (f: EvidenceList) => !opts.config?.apagadas.has(f as Fuente);
 	const none = (): Promise<Evidence[]> => Promise.resolve([]);
 	const anyVector = on('service') || on('taxonomy') || on('experiencia');
-	const vector = anyVector ? await embedPhrase(env, phrase) : null;
+	// TASK-0048: el vector se pide primero y solo lo esperan las listas por significado; el resto de la búsqueda no depende de él.
+	const embeber = opts.embeber ?? embebedor(env);
+	const vectorP = anyVector ? embeber(phrase) : Promise.resolve(null);
 	// TASK-0029: con variantes de escritura, un embedding por variante (solo en el modo de dos grupos).
-	const variantVectors: [string, string][] = [];
-	if (anyVector && opts.grupos && opts.variantes?.length) {
-		const extra = await Promise.all(opts.variantes.map(async (v) => [await embedPhrase(env, v), v] as const));
-		for (const [vec, v] of extra) if (vec) variantVectors.push([vec, v]);
-	}
-	const vectorList = (
+	const variantes = anyVector && opts.grupos ? (opts.variantes ?? []) : [];
+	const pairsP = Promise.all([phrase, ...variantes].map(async (t, i) => [i ? await embeber(t) : await vectorP, t] as const)).then((ps) => ps.filter((p): p is [string, string] => !!p[0]));
+	const vectorList = async (
 		label: string,
 		fn: (sql: ReturnType<typeof getSql>, vector: string, phrase: string) => Promise<Evidence[]>,
 		limit: number
 	): Promise<Evidence[]> => {
-		const pairs: [string, string][] = [...(vector ? [[vector, phrase] as [string, string]] : []), ...variantVectors];
-		if (pairs.length === 0) return Promise.resolve([]);
+		const pairs = await pairsP;
+		if (pairs.length === 0) return [];
 		if (pairs.length === 1) return timed(timingsMs, label, fn(sql, pairs[0][0], pairs[0][1]));
 		return timed(timingsMs, label, Promise.all(pairs.map(([vec, p]) => fn(sql, vec, p))).then((ls) => interleave(ls, limit)));
 	};
 
 	const legacyRows = on('structured') || on('sector_focus') ? legacySectorServiceRows(sql, '%' + phrase + '%') : Promise.resolve([] as LegacyRow[]);
 	const ramasP = opts.ramas && opts.grupos && on('lexical_taxonomy') ? timed(timingsMs, 'ramas', branchTaxonomyList(sql, phrase)) : none();
-	const [ramas, structured, lexExp, lexTax, fulltext, service, taxonomy, experiencia, canonicalCtx] = await Promise.all([
+	// TASK-0048: cada cadena de consultas dependientes avanza por su lado, sin esperar a las demás listas ni al vector.
+	const canonicalCtxP = timed(timingsMs, 'canonical_resolver', resolveCanonicalQueryWithSql(sql, phrase));
+	const settingsP = canonicalCtxP.then(() => loadSettings(sql));
+	const canonicalDirectP = canonicalCtxP.then((ctx) => {
+		// TASK-0041: el vocabulario de prueba suma categorías CPV a la frase, como una relación aprobada de la taxonomía.
+		const extraCpv = categoriasDe(opts.config, phrase).filter((c) => !ctx.directCpvCodes.includes(c));
+		const ctxCpv = extraCpv.length ? { ...ctx, directCpvCodes: [...ctx.directCpvCodes, ...extraCpv] } : ctx;
+		return on('canonical_cpv') ? timed(timingsMs, 'canonical_cpv', canonicalCpvList(sql, ctxCpv)) : [];
+	});
+	const fulltextP = on('fulltext') ? timed(timingsMs, 'fulltext', fullTextList(sql, phrase)) : none();
+	const catalogFtP = opts.grupos
+		? fulltextP.then((rows) => timed(timingsMs, 'fulltext_origen', fulltextCatalogIds(sql, phrase, Array.from(new Set(rows.map((r) => Number(r.empresa_id)))))))
+		: Promise.resolve(new Set<number>());
+	const [ramas, structured, lexExp, lexTax, fulltext, service, taxonomy, experiencia, canonicalCtx, settings, canonicalDirect, canonicalRelated, catalogFt] = await Promise.all([
 		ramasP,
-		on('structured') ? timed(timingsMs, 'structured', legacyRows.then((legacy) => structuredList(sql, phrase, legacy))) : none(),
+		on('structured') ? timed(timingsMs, 'structured', structuredList(sql, phrase, legacyRows)) : none(),
 		on('lexical_experiencia') ? timed(timingsMs, 'lexical_experiencia', lexicalExperienciaList(sql, phrase, !!opts.grupos)) : none(),
 		on('lexical_taxonomy') ? timed(timingsMs, 'lexical_taxonomy', lexicalTaxonomyList(sql, phrase)) : none(),
-		on('fulltext') ? timed(timingsMs, 'fulltext', fullTextList(sql, phrase)) : none(),
+		fulltextP,
 		on('service') ? vectorList('service', vectorServiceList, SERVICE_VECTOR_LIMIT) : none(),
 		on('taxonomy') ? vectorList('taxonomy', vectorTaxonomyList, TAXONOMY_VECTOR_LIMIT) : none(),
 		on('experiencia') ? vectorList('experiencia', vectorExperienciaList, EXPERIENCIA_VECTOR_LIMIT) : none(),
-		timed(timingsMs, 'canonical_resolver', resolveCanonicalQueryWithSql(sql, phrase)),
+		canonicalCtxP,
+		settingsP,
+		canonicalDirectP,
+		on('canonical_related')
+			? Promise.all([canonicalCtxP, canonicalDirectP, settingsP]).then(([ctx, direct, st]) => timed(timingsMs, 'canonical_related', canonicalRelatedList(sql, ctx, direct.length, st)))
+			: none(),
+		catalogFtP,
 	]);
 
 	// Fase 23A: canonicalRelated depende del RESULTADO de canonicalDirect (¿hubo 0 empresas directas?
-	// - decisión explícita, no una starvation accidental como la de Fase MCP-4.6) - por eso corre
-	// DESPUÉS del Promise.all de arriba, no dentro. Nunca agrega una consulta si `resolveCanonicalQuery`
+	// - decisión explícita, no una starvation accidental como la de Fase MCP-4.6) - por eso va
+	// encadenada DESPUÉS de esa consulta. Nunca agrega una consulta si `resolveCanonicalQuery`
 	// no encontró ningún concepto para esta frase (`canonicalCpvList`/`canonicalRelatedList` retornan
 	// [] sin tocar la base cuando `directCpvCodes`/`relatedCpvCodes` vienen vacíos).
 	// Fase 24, Fase 2: `loadSettings` es un cache de módulo (canonical-expansion.ts) - ya se llamó
 	// dentro de `resolveCanonicalQueryWithSql` más arriba, así que esto es un cache hit, no una query
 	// nueva. Necesario acá para leer `generic_relation_penalty` (aplicado más abajo, en la fusión RRF)
 	// y para pasarle a `canonicalRelatedList` el resto de los settings de evidence layering.
-	const settings = await loadSettings(sql);
-	// TASK-0041: el vocabulario de prueba suma categorías CPV a la frase, como una relación aprobada de la taxonomía.
-	const extraCpv = categoriasDe(opts.config, phrase).filter((c) => !canonicalCtx.directCpvCodes.includes(c));
-	const ctxCpv = extraCpv.length ? { ...canonicalCtx, directCpvCodes: [...canonicalCtx.directCpvCodes, ...extraCpv] } : canonicalCtx;
-	const canonicalDirect = on('canonical_cpv') ? await timed(timingsMs, 'canonical_cpv', canonicalCpvList(sql, ctxCpv)) : [];
-	const canonicalRelated = on('canonical_related') ? await timed(timingsMs, 'canonical_related', canonicalRelatedList(sql, canonicalCtx, canonicalDirect.length, settings)) : [];
 
 	// Fase MCP-5.4 (heredado): "represas" volvía a colisionar con "REPRESENTACIONES..." la primera
 	// vez que se probó esto hoy - el tipeo de nombre corría SIEMPRE, sin las salvaguardas que esa
@@ -861,14 +903,17 @@ export async function computePhraseEvidence(
 	// Excepción: si una palabra importante de la frase, sola, sí coincide en texto con el directorio («transporte de
 	// gandolas» → «gandolas»), la frase es del sector y se mantienen los umbrales de siempre. Solo corre en el caso
 	// raro sin coincidencias fuertes (una consulta de texto por palabra, como máximo 4).
-	const wordAnchored =
-		strongCount === 0 && (await timed(timingsMs, 'word_anchor', anyWordMatchesDirectory(sql, phrase)));
+	// TASK-0048: el tipeo de nombre se pide a la vez (también solo corre sin coincidencias fuertes) y se usa si nada más queda.
+	const [wordAnchored, nameTypoRows] =
+		strongCount === 0
+			? await Promise.all([timed(timingsMs, 'word_anchor', anyWordMatchesDirectory(sql, phrase)), on('name_typo') ? timed(timingsMs, 'name_typo', nameTypoList(sql, phrase)) : none()])
+			: [false, [] as Evidence[]];
 	const semanticOnly = applySemanticOnlyGate(wordAnchored ? 1 : strongCount, { service, taxonomy, experiencia });
 	const [serviceKept, taxonomyKept, experienciaKept] = [semanticOnly.lists.service, semanticOnly.lists.taxonomy, semanticOnly.lists.experiencia];
 
 	const hasConceptMatch =
 		strongCount > 0 || serviceKept.length > 0 || taxonomyKept.length > 0 || experienciaKept.length > 0;
-	const nameTypo = hasConceptMatch || !on('name_typo') ? [] : await timed(timingsMs, 'name_typo', nameTypoList(sql, phrase));
+	const nameTypo = hasConceptMatch ? [] : nameTypoRows;
 
 	const namedLists: Record<EvidenceList, Evidence[]> = {
 		structured,
@@ -903,8 +948,6 @@ export async function computePhraseEvidence(
 		// Medido: aplicada solo al catálogo, dejaba pasar «servicio parecido» de una sola vía cuando la evidencia
 		// fuerte estaba en experiencias (ruido en el top 5 de 27 a 30 en las consultas etiquetadas).
 		const singleSimilarGate = applySingleSimilarGate(namedLists);
-		const ftIds = Array.from(new Set(namedLists.fulltext.map((r) => Number(r.empresa_id))));
-		const catalogFt = await timed(timingsMs, 'fulltext_origen', fulltextCatalogIds(sql, phrase, ftIds));
 		const empty = Object.fromEntries(Object.keys(namedLists).map((k) => [k, [] as Evidence[]])) as unknown as Record<EvidenceList, Evidence[]>;
 		const capLists: Record<EvidenceList, Evidence[]> = {
 			...namedLists,
@@ -975,10 +1018,7 @@ async function anyWordMatchesDirectory(sql: ReturnType<typeof getSql>, phrase: s
 		)
 	);
 	if (words.length < 2) return false; // una sola palabra ya se buscó tal cual
-	for (const word of words.slice(0, 4)) {
-		if ((await fullTextList(sql, word)).length > 0) return true;
-	}
-	return false;
+	return (await Promise.all(words.slice(0, 4).map((word) => fullTextList(sql, word)))).some((rows) => rows.length > 0);
 }
 
 export type SemanticOnlyGate = {

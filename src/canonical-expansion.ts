@@ -1,5 +1,5 @@
 import type { Env } from './index';
-import { getSql } from './db';
+import { enLote, getSql } from './db';
 
 /**
  * Fase 23A (ver plan en PerfilAfiliadosCPV, docs/taxonomia - diagnóstico de `cabrias`): capa de
@@ -162,7 +162,14 @@ export async function loadSettings(sql: Sql): Promise<Record<string, string>> {
 	if (settingsCache && settingsCache.expiresAt > Date.now()) {
 		return settingsCache.values;
 	}
+	// TASK-0048: con la caché vencida, las frases de la misma búsqueda comparten una sola lectura (`sql` es de la petición).
+	let p = settingsEnCurso.get(sql);
+	if (!p) settingsEnCurso.set(sql, (p = readSettings(sql)));
+	return p;
+}
 
+const settingsEnCurso = new WeakMap<Sql, Promise<Record<string, string>>>();
+async function readSettings(sql: Sql): Promise<Record<string, string>> {
 	const rows = await sql<{ key: string; value: string }[]>`
 		select key, value from taxonomy_settings where key like 'mcp_canonical.%' or key = 'ranking.regional_alias_boost'
 	`;
@@ -250,7 +257,7 @@ export async function resolveCanonicalQueryWithSql(sql: Sql, phrase: string): Pr
 	// a ese dedup - nada se pierde con varias filas por (cpv_code, matched_term). El "order by" se
 	// mantiene: sigue siendo lo que decide qué fila ve el JS primero por cpv_code (own_relation gana,
 	// mismo criterio de siempre).
-	const rows = await sql<
+	const rows = await enLote<
 		{
 			matched_term: string;
 			via_term: string | null;
@@ -263,8 +270,8 @@ export async function resolveCanonicalQueryWithSql(sql: Sql, phrase: string): Pr
 			region: string[];
 			term_type: string | null;
 			relation_type: string | null;
-		}[]
-	>`
+		}
+	>(sql, 'canonica', sql`
 		select
 			dm.matched_term, dm.via_term, dm.is_alias, dm.cpv_code, dm.weight, dm.own_relation, dm.concept_name,
 			dm.region, dm.term_type, dm.relation_type,
@@ -296,7 +303,7 @@ export async function resolveCanonicalQueryWithSql(sql: Sql, phrase: string): Pr
 		left join taxonomy_categories tc_parent on tc_parent.id = tc.parent_id
 		where tc.code not in ${sql(GENERIC_ATTRACTOR_FAMILY_CODES)}
 		order by dm.cpv_code, dm.matched_term, dm.own_relation desc, dm.weight desc
-	`;
+	`);
 
 	const matches: CanonicalTermMatch[] = [];
 	const regionalTerms = new Set<string>();

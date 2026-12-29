@@ -167,6 +167,7 @@ export function configDesde(datos: { fuentes: Record<string, boolean>; pesos: Re
 const TTL_MS = 60_000;
 let cache: { expira: number; config: ConfigBusqueda } | null = null;
 
+export const configVigente = () => !!cache && cache.expira > Date.now();
 /** Lee la configuración del perfil de prueba (caché de 60 s). Si las tablas no existen todavía, es la de siempre. */
 export async function cargarConfig(sql: Sql, opciones: { sinCache?: boolean } = {}): Promise<ConfigBusqueda> {
 	if (!opciones.sinCache && cache && cache.expira > Date.now()) return cache.config;

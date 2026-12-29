@@ -28,6 +28,7 @@ import {
 	type EvidenceList,
 	type FusedEvidence,
 	type GroupEvidence,
+	type Embeber,
 	type PhraseEvidenceDetail,
 } from './hybrid-search';
 import { buildExplanations, type Explain, type ExplainSource } from './search-explain';
@@ -279,12 +280,14 @@ export async function searchTwoGroups<R extends { id: number | string }>(
 	/** TASK-0041: configuración del perfil de prueba (fuentes, pesos, vocabulario). */
 	config?: ConfigBusqueda | null,
 	/** TASK-0047: una categoría CPV también coincide por el nombre de sus categorías superiores. */
-	ramas = false
+	ramas = false,
+	/** TASK-0048: vectores compartidos, y aviso de las empresas elegidas (en su orden) para pedir sus pruebas mientras se arma la explicación. */
+	extra: { embeber?: Embeber; alElegir?: (ids: string[]) => void } = {}
 ): Promise<TwoGroupRow<R>[]> {
 	const groupsOfPhrases = dedupPhrases([query, ...(resolvedPhrases ?? [])]);
 	if (groupsOfPhrases.length === 0) return [];
 	const phrases = groupsOfPhrases.map((g) => g.frase);
-	const details = await Promise.all(groupsOfPhrases.map((g) => computePhraseEvidence(sql, env, g.frase, { grupos: true, variantes: g.variantes, config, ramas })));
+	const details = await Promise.all(groupsOfPhrases.map((g) => computePhraseEvidence(sql, env, g.frase, { grupos: true, variantes: g.variantes, config, ramas, embeber: extra.embeber })));
 
 	const capMerged = mergePhraseEvidence(details.map((d) => d.groups!.capacidad.result));
 	const expMerged = mergePhraseEvidence(details.map((d) => d.groups!.experiencia.result));
@@ -327,6 +330,7 @@ export async function searchTwoGroups<R extends { id: number | string }>(
 
 	const g1Order = group1.map((r) => String(r.empresa_id));
 	const g2Order = group2.map((r) => String(r.empresa_id));
+	extra.alElegir?.([...g1Order, ...g2Order]);
 	const [exp1, exp2, cats] = await Promise.all([
 		buildExplanations(
 			sql,

@@ -1,13 +1,13 @@
 import { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import type { Env } from './index';
-import { getSql } from './db';
+import { cerrar, getSql } from './db';
 import { COMPROBAR_SCHEMA, comprobarCondiciones, conComprobado } from './evidencias';
-import { computePhraseEvidence, mergePhraseEvidence, rankedIds, countDirectCompanies, debugCanonicalSearch, compareTierThenScore, TIER_NAME } from './hybrid-search';
+import { computePhraseEvidence, mergePhraseEvidence, rankedIds, countDirectCompanies, debugCanonicalSearch, embebedor, compareTierThenScore, TIER_NAME } from './hybrid-search';
 import { buildExplanations } from './search-explain';
-import { searchTwoGroups, EXPERIENCE_GROUP_LIMIT } from './two-groups';
+import { dedupPhrases, searchTwoGroups, EXPERIENCE_GROUP_LIMIT } from './two-groups';
 import { clasificarLugar, planificarLugar, esConsultaOperadoras, type PlanLugar, type EvidenciaEmpresa } from './lugares/filtro-lugar';
-import { cargarConfig, frasesEquivalentes, type ConfigBusqueda } from './config-busqueda';
+import { cargarConfig, configVigente, frasesEquivalentes, type ConfigBusqueda } from './config-busqueda';
 import { FILTROS_SCHEMA, prepararFiltros, filtrosAcotan, evidenciaFiltros, type FiltrosPreparados } from './filtros';
 
 /**
@@ -395,7 +395,7 @@ export type BuscarArgs = z.infer<typeof SEARCH_OBJECT>;
  * Cuerpo de search_empresas, aparte para que la vista previa del configurador (TASK-0041) corra la misma búsqueda con
  * la configuración vigente y con un borrador. `configForzada`: la del borrador (solo con perfil de prueba).
  */
-export async function buscarEmpresas(env: Env, args: BuscarArgs, configForzada?: ConfigBusqueda | null) {
+export async function buscarEmpresas(env: Env, args: BuscarArgs, configForzada?: ConfigBusqueda | null, ctx?: Pick<ExecutionContext, 'waitUntil'>) {
 	let { query } = args;
 	const { sector, ciudad, lugar, categoria_codigo, tipo_oferta, limit, resolvedPhrases, explain, grupos, debug, perfil, filtros, ramas, comprobar, tema_proyecto } = args;
 	if (!query && !sector && !ciudad && !lugar && !categoria_codigo && !filtrosAcotan(filtros)) {
@@ -418,6 +418,10 @@ export async function buscarEmpresas(env: Env, args: BuscarArgs, configForzada?:
 	const exactMax = limit ?? 150;
 	const sql = getSql(env);
 	// TASK-0041: el perfil de prueba (CIRA Test) usa la configuración del configurador; sin perfil, la de siempre.
+	const embeber = embebedor(env);
+	// TASK-0048: si hay que leer la configuración, los vectores se van pidiendo mientras tanto. Con `lugar` puede que no haga falta buscar.
+	if (perfil === 'test' && grupos && query && !lugar && !debug && !configForzada && !configVigente())
+		for (const g of dedupPhrases([query, ...(resolvedPhrases ?? [])])) for (const t of [g.frase, ...g.variantes]) void embeber(t);
 	const config: ConfigBusqueda | null = perfil === 'test' ? configForzada ?? (await cargarConfig(sql)) : null;
 
 	// Fase 23A: modo diagnóstico - nunca lo usa CIRA en el flujo normal (el prompt de n8n no lo
@@ -427,12 +431,28 @@ export async function buscarEmpresas(env: Env, args: BuscarArgs, configForzada?:
 			const diagnostics = await debugCanonicalSearch(sql, env, query);
 			return { content: [{ type: 'text' as const, text: JSON.stringify(diagnostics, null, 2) }] };
 		} finally {
-			await sql.end({ timeout: 1 });
+			await cerrar(sql, ctx);
 		}
 	}
 
 	// TASK-0042: filtros obligatorios tipados, preparados al entrar al try (leen catálogos de la base).
+	// TASK-0048: se preparan mientras se busca; quien los usa espera `fxP`.
 	let fx: FiltrosPreparados | null = null;
+	let fxP: Promise<unknown> = Promise.resolve();
+
+	/** Lo que se lee de las empresas elegidas, todo a la vez: condiciones por comprobar y experiencia que prueba los filtros. */
+	const pedirPruebas = (ids: (number | string)[], respaldo: boolean) => {
+		const conFiltro = respaldo && filtros?.sin_ampliar ? [] : ids;
+		const p = Promise.all([
+			comprobar ? comprobarCondiciones(sql, ids, comprobar) : null,
+			fxP.then(() => (fx ? evidenciaFiltros(sql, fx, conFiltro) : null)),
+			// TASK-0048: si la misma obra que cumple lugar y fecha también trata del tema, esa es la prueba que se muestra.
+			fxP.then(() => (fx && tema_proyecto && fx.expCond ? evidenciaFiltros(sql, fx, conFiltro, tema_proyecto) : null)),
+		]);
+		p.catch(() => {});
+		return { ids: ids.join(), p };
+	};
+	let adelanto: ReturnType<typeof pedirPruebas> | null = null;
 
 	/** Filtros estructurados (sector/ciudad/categoria_codigo) - iguales para el filtro puro y para acotar el resultado fusionado. */
 	function structuredFilters() {
@@ -466,7 +486,9 @@ export async function buscarEmpresas(env: Env, args: BuscarArgs, configForzada?:
 	// TASK-0042: con `filtros`, la respuesta es {resultados, lugar?, filtros}; con `sin_ampliar`, el respaldo nacional
 	// del lugar se sustituye por cero empresas, y cada fila trae la experiencia que prueba el filtro.
 	const responder = async (sinComprobar: unknown[], plan: PlanLugar | null, respaldo = false) => {
-		const resultados = comprobar ? conComprobado(sinComprobar as { id: number }[], await comprobarCondiciones(sql, (sinComprobar as { id: number }[]).map((r) => r.id), comprobar)) : sinComprobar;
+		const elegidas = (sinComprobar as { id: number }[]).map((r) => r.id);
+		const [comprobado, evidencias, mismas] = await (adelanto?.ids === elegidas.join() ? adelanto : pedirPruebas(elegidas, respaldo)).p;
+		const resultados = comprobado ? conComprobado(sinComprobar as { id: number }[], comprobado) : sinComprobar;
 		if (!fx) {
 			return {
 				content: [{ type: 'text' as const, text: JSON.stringify(lugar && plan ? { resultados, lugar: { ...plan.meta, respaldo } } : resultados, null, 2) }],
@@ -474,9 +496,7 @@ export async function buscarEmpresas(env: Env, args: BuscarArgs, configForzada?:
 		}
 		const evitado = respaldo && !!fx.filtros.sin_ampliar;
 		const filas = (evitado ? [] : resultados) as { id: number | string }[];
-		const ev = await evidenciaFiltros(sql, fx, filas.map((r) => r.id));
-		// TASK-0048: si la misma obra que cumple lugar y fecha también trata del tema, esa es la prueba que se muestra.
-		const mismas = tema_proyecto && fx.expCond ? await evidenciaFiltros(sql, fx, filas.map((r) => r.id), tema_proyecto) : null;
+		const ev = evidencias!;
 		const conEv = filas.map((r) => { const k = String(r.id); return ev.has(k) ? { ...r, filtro_evidencia: mismas?.get(k) ?? ev.get(k), ...(mismas ? { mismo_proyecto: mismas.has(k) } : {}) } : r; });
 		const meta = { aplicados: fx.filtros, terminos: Object.fromEntries(Object.entries(fx.terminos).map(([k, v]) => [k, v.length])), respaldo_evitado: evitado };
 		const cuerpo = { resultados: conEv, ...(lugar && plan ? { lugar: { ...plan.meta, respaldo: evitado ? false : respaldo } } : {}), filtros: meta };
@@ -509,8 +529,9 @@ export async function buscarEmpresas(env: Env, args: BuscarArgs, configForzada?:
 			join sectors s on s.id = sv.sectors_id
 			where ess.empresa_id = e.id and unaccent(s.name) ilike ${'%operador%'}
 		)`;
-		const [{ total }] = await sql<{ total: number }[]>`select count(*)::int as total from empresas e where e.status_id = 1 and ${delSector}`;
-		const base = { rol: 'operadoras' as const, operadoras_directorio: total };
+		const totalP = sql<{ total: number }[]>`select count(*)::int as total from empresas e where e.status_id = 1 and ${delSector}`.then(([r]) => r.total);
+		totalP.catch(() => {});
+		const base = async () => ({ rol: 'operadoras' as const, operadoras_directorio: await totalP });
 		const fila = (r: EmpresaSearchRow, seccion: 'operadoras' | 'operadoras_sede' | 'contratistas', ev: EvidenciaEmpresa | undefined) => ({
 			...r,
 			seccion,
@@ -555,7 +576,7 @@ export async function buscarEmpresas(env: Env, args: BuscarArgs, configForzada?:
 					...enSede.map((r) => ({ ...fila(r, 'operadoras_sede', ev.get(String(r.id))), lugar_sede: { estado: plan.sedeEn!(r), region: plan.sedeRegion!.region } })),
 					...contratistas.slice(0, EXPERIENCE_GROUP_LIMIT).map((r) => fila(r, 'contratistas', ev.get(String(r.id)))),
 				],
-				meta: { ...base, operadoras_verificadas: verificadas.length, operadoras_sede_region: enSede.length, contratistas_total: contratistas.length, respaldo: false },
+				meta: { ...(await base()), operadoras_verificadas: verificadas.length, operadoras_sede_region: enSede.length, contratistas_total: contratistas.length, respaldo: false },
 			};
 		}
 		// Estado o ciudad: operadoras del sector con sede allí; si no hay, las de todo el país.
@@ -565,12 +586,15 @@ export async function buscarEmpresas(env: Env, args: BuscarArgs, configForzada?:
 		const respaldo = enSede.length === 0;
 		return {
 			filas: (respaldo ? todas : enSede).map((r) => fila(r, 'operadoras', undefined)),
-			meta: { ...base, operadoras_verificadas: enSede.length, contratistas_total: null, respaldo },
+			meta: { ...(await base()), operadoras_verificadas: enSede.length, contratistas_total: null, respaldo },
 		};
 	}
 
 	try {
-		if (filtros) fx = await prepararFiltros(sql, filtros);
+		if (filtros) {
+			fxP = prepararFiltros(sql, filtros).then((p) => (fx = p));
+			fxP.catch(() => {});
+		}
 		// TASK-0040: el lugar se resuelve sin base de datos; si es ambiguo o pendiente, no se busca.
 		let planP: Promise<PlanLugar> | null = null;
 		if (lugar) {
@@ -587,7 +611,7 @@ export async function buscarEmpresas(env: Env, args: BuscarArgs, configForzada?:
 		// evidencia de operar un campo o bloque del lugar, y aparte los contratistas con trabajos documentados allí.
 		// Si no hay operadoras verificadas, se dice; nunca se completa ese espacio con contratistas.
 		if (query && planP && esConsultaOperadoras(query)) {
-			const plan = await planP;
+			const [plan] = await Promise.all([planP, fxP]);
 			const { filas, meta } = await operadorasEn(plan);
 			return await responder(filas, { ...plan, meta: { ...plan.meta, ...meta } }, meta.respaldo);
 		}
@@ -595,7 +619,7 @@ export async function buscarEmpresas(env: Env, args: BuscarArgs, configForzada?:
 		// Sin "query": filtro estructurado puro (sector/ciudad/categoria_codigo) - no hay texto
 		// libre que interpretar, no hace falta el buscador híbrido.
 		sinTexto: if (!query) {
-			const plan = planP ? await planP : null;
+			const [plan] = await Promise.all([planP, fxP]);
 			const conditions = [sql`e.status_id = 1`, ...structuredFilters()];
 			if (plan?.ids) {
 				// Región: trabajos documentados O sede en uno de sus estados (decisión del propietario, 2026-12-18).
@@ -706,6 +730,7 @@ export async function buscarEmpresas(env: Env, args: BuscarArgs, configForzada?:
 				{ max, exactMax },
 				async (ids) => {
 					if (ids.length === 0) return [];
+					await fxP;
 					const conditions = [sql`e.status_id = 1`, sql`e.id in ${sql(ids)}`, ...structuredFilters()];
 					const where = conditions.reduce((acc, c) => sql`${acc} and ${c}`);
 					return sql<EmpresaSearchRow[]>`
@@ -722,7 +747,8 @@ export async function buscarEmpresas(env: Env, args: BuscarArgs, configForzada?:
 						}
 					: undefined,
 				config,
-				!!ramas
+				!!ramas,
+				{ embeber, alElegir: (ids) => (adelanto = pedirPruebas(ids, estadoLugar.respaldo)) }
 			);
 			const plan = planP ? await planP : null;
 			return await responder(conEvidencia(grouped, plan, estadoLugar.respaldo), plan, estadoLugar.respaldo);
@@ -745,7 +771,7 @@ export async function buscarEmpresas(env: Env, args: BuscarArgs, configForzada?:
 		// `namedLists` de la frase raíz (`phrases[0]` = `query`) sin una consulta aparte (antes
 		// `countDirectMatches` volvía a golpear la BD solo para `structuredList`, y con una
 		// definición de "directo" más angosta que la que ya usa DEBUG - ver `countDirectCompanies`).
-		const phraseDetails = await Promise.all(phrases.map((phrase) => computePhraseEvidence(sql, env, phrase, { config })));
+		const phraseDetails = await Promise.all(phrases.map((phrase) => computePhraseEvidence(sql, env, phrase, { config, embeber })));
 		const fusedEvidence = mergePhraseEvidence(phraseDetails.map((d) => d.result));
 		const ranked = rankedIds(fusedEvidence);
 
@@ -757,6 +783,7 @@ export async function buscarEmpresas(env: Env, args: BuscarArgs, configForzada?:
 		const effectiveLimit = directCompanyCount > max ? exactMax : max;
 
 		const candidateIds = ranked.map((r) => r.empresa_id);
+		await fxP;
 		const conditions = [sql`e.status_id = 1`, sql`e.id in ${sql(candidateIds)}`, ...structuredFilters()];
 		const where = conditions.reduce((acc, c) => sql`${acc} and ${c}`);
 
@@ -807,11 +834,11 @@ export async function buscarEmpresas(env: Env, args: BuscarArgs, configForzada?:
 		const withExplain = tagged.map((c) => ({ ...c.row, explain: explanations.get(String(c.row.id)) ?? null }));
 		return await responder(conEvidencia(withExplain, plan, estadoLugar.respaldo), plan, estadoLugar.respaldo);
 	} finally {
-		await sql.end({ timeout: 1 });
+		await cerrar(sql, ctx);
 	}
 }
 
-export function registerEmpresaTools(server: McpServer, env: Env): void {
+export function registerEmpresaTools(server: McpServer, env: Env, ctx?: ExecutionContext): void {
 	server.registerTool(
 		'search_empresas',
 		{
@@ -835,7 +862,7 @@ export function registerEmpresaTools(server: McpServer, env: Env): void {
 				'esta tool todavía, respondé esa pregunta primero.',
 			inputSchema: SEARCH_INPUT,
 		},
-		(args) => buscarEmpresas(env, args)
+		(args) => buscarEmpresas(env, args, undefined, ctx)
 	);
 
 	server.registerTool(
@@ -928,7 +955,7 @@ export function registerEmpresaTools(server: McpServer, env: Env): void {
 				const salida = comprobar ? conComprobado(rows as unknown as { id: number }[], await comprobarCondiciones(sql, rows.map((r) => r.id), comprobar)) : rows;
 				return { content: [{ type: 'text' as const, text: JSON.stringify(salida, null, 2) }] };
 			} finally {
-				await sql.end({ timeout: 1 });
+				await cerrar(sql, ctx);
 			}
 		}
 	);
