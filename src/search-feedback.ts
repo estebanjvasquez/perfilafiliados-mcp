@@ -71,14 +71,20 @@ export async function handleSearchLog(request: Request, env: Env): Promise<Respo
 	const workerVersion = env.CF_VERSION_METADATA?.id ? `worker ${env.CF_VERSION_METADATA.id.slice(0, 8)}` : null;
 	const engineVersion = [str(b.engine_version, 160), workerVersion].filter(Boolean).join(' | ').slice(0, 200) || null;
 
+	// TASK-0047: el flujo puede numerar la búsqueda él mismo (milisegundos × 1000 + azar) para responder sin esperar este registro.
+	// Solo se acepta ese rango, muy por encima de la secuencia de la tabla: nunca choca con un número asignado aquí.
+	const propio = Number(b.id);
+	const conId = Number.isSafeInteger(propio) && propio >= 1_700_000_000_000_000 && propio <= (Date.now() + 60_000) * 1000;
+	if (b.id != null && !conId) return bad('id inválido');
+
 	const sql = getSql(env);
 	try {
 		const [row] = await sql<{ id: string }[]>`
 			insert into cira_search_log
-				(source, session_ref, visitor_ref, n8n_execution_id, user_input, agent_tool, agent_params,
+				(id, source, session_ref, visitor_ref, n8n_execution_id, user_input, agent_tool, agent_params,
 				 interpretation, result_count, result_empresa_ids, result_evidence, engine_version, response_ms, error)
 			values
-				(${source}, ${str(b.session_ref, 200)}, ${str(b.visitor_ref, 200)}, ${str(b.n8n_execution_id, 100)},
+				(${conId ? sql`${String(propio)}::bigint` : sql`default`}, ${source}, ${str(b.session_ref, 200)}, ${str(b.visitor_ref, 200)}, ${str(b.n8n_execution_id, 100)},
 				 ${userInput}, ${str(b.agent_tool, 50)}, ${params == null ? null : sql.json(params as never)}, ${str(b.interpretation, 50)}, ${ids.length},
 				 ${idsLiteral}::bigint[], ${evidence == null ? null : sql.json(evidence as never)}, ${engineVersion}, ${responseMs}, ${str(b.error, 2000)})
 			returning id
