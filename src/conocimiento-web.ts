@@ -32,9 +32,18 @@ const FAMILIAS = [
 	'asistir asistente asistencia participar participante visitante expositor concurrencia attendee visitor exhibitor',
 	'capitulo sede regional region oficina delegacion seccional filial sucursal representacion presencia chapter chapters branch branches office',
 	'directiva directivo junta presidente presidencia presidir autoridades dirigir consejo board chair chairman president director directors',
-	'contacto telefono correo horario hora atender atencion direccion escribir llamar email contact phone hours address',
+	'mes mensual mensualidad mensualmente month monthly',
+	'ano anual anualidad anualmente year yearly annual',
+	'empleado trabajador personal plantilla nomina employee employees staff workers',
+	'verificar revisar auditar comprobar validar garantizar aval verdad cierto verify check audit',
+	'elegir escoger seleccionar choose select pick',
+	'socio aliado partner partners ally allies',
+	'gratis gratuito gratuita free',
+	'asistencia confirmar reservar anotar apuntar inscribir cupo rsvp book',
+	'ficha perfil profile listing',
+	'contacto whatsapp telefono correo horario hora atender atencion direccion escribir llamar email contact phone hours address',
 	'historia fundacion fundar fundada creada crear nacer constituir origen antiguedad history founded origin',
-	'invertir inversion inversionista inversor capital invest investor investors investment',
+	'invertir inversion inversionista inversor capital fondos invest investor investors investment funds',
 	'virtual linea distancia remoto online remote',
 	'abrir apertura inicio iniciar empezar comenzar comienzo start starts opens opening begin',
 	'recomendar sugerir aconsejar guia pasos recommend steps guide advice',
@@ -83,7 +92,7 @@ type Fila = Omit<Fragmento, 'id'> & { documento_id: string; orden: number; huell
 export async function buscarFragmentos(sql: Sql, consulta: string, previa: string | null, limite: number): Promise<{ fragmentos: Fragmento[]; indice: string[] }> {
 	const propios = gruposDe(consulta);
 	// «¿Y cuánto cuesta?»: una pregunta corta se entiende con la anterior, que pesa la mitad.
-	const grupos = (propios.length < 3 && previa ? [...propios, ...gruposDe(previa).filter((g) => !propios.some((p) => p.palabra === g.palabra))] : propios).slice(0, 16);
+	const grupos = (propios.length < 4 && previa ? [...propios, ...gruposDe(previa).filter((g) => !propios.some((p) => p.palabra === g.palabra))] : propios).slice(0, 16);
 	const o = (xs: string[]) => xs.join(' | '), directas = o(grupos.flatMap((g) => [g.palabra, ...g.equivalentes]));
 	// n: 1 lo escrito, 2 un equivalente, 3 derivadas y erratas.
 	const pedido = grupos.flatMap((g, i) => ([[1, [g.palabra]], [2, g.equivalentes], [3, g.principios]] as const).flatMap(([n, xs]) => xs.map((q) => ({ i, n, q: n === 3 ? `${q}:*` : q, peso: i < propios.length ? 1 : 0.5 }))));
@@ -122,9 +131,18 @@ export async function buscarFragmentos(sql: Sql, consulta: string, previa: strin
 			select *, row_number() over (partition by documento_id order by valor desc, rango desc, orden) as n from sin_repetir
 		), elegidos as (
 			select *, row_number() over (order by valor desc, rango desc, documento_id, orden) as pos from por_documento where n <= 3 order by pos limit ${limite}
+		), hermanos as (
+			-- «¿Cuánto paga una empresa de 25?»: el tipo está en una sección y el monto en la de al lado, que no repite ninguna palabra de la pregunta.
+			-- De las tres páginas mejor situadas entran también sus otras secciones, al final y sin pasar de cuatro.
+			select f.documento_id, f.orden, f.huella, f.seccion, f.texto, v.titulo, v.url, v.publicado, v.comprobado, v.valido_hasta, 0 as cubre, 1000 + row_number() over (order by m.pos, f.orden) as pos
+			from (select documento_id, min(pos) as pos from elegidos group by documento_id order by 2 limit 3) m join vigentes v on v.id = m.documento_id join cira_fragmentos f on f.version_id = v.version_id
+			where f.huella not in (select huella from elegidos) order by m.pos, f.orden limit 4
+		), todos as (
+			select documento_id, orden, huella, seccion, texto, titulo, url, publicado, comprobado, valido_hasta, cubre, pos from elegidos
+			union all select documento_id, orden, huella, seccion, texto, titulo, url, publicado, comprobado, valido_hasta, cubre, pos from hermanos
 		)
 		select (select json_agg(json_build_object('documento_id', documento_id::text, 'orden', orden, 'huella', huella, 'seccion', seccion, 'texto', texto, 'titulo', titulo, 'url', url,
-				'publicado', publicado, 'comprobado', comprobado, 'valido_hasta', valido_hasta, 'cubre', cubre) order by pos) from elegidos) as filas,
+				'publicado', publicado, 'comprobado', comprobado, 'valido_hasta', valido_hasta, 'cubre', cubre) order by pos) from todos) as filas,
 			(select json_agg(titulo) from (select distinct titulo from vigentes order by titulo limit 40) t) as indice`;
 	const filas = r.filas ?? [];
 	let cupo = 7000;
